@@ -1,0 +1,6 @@
+{
+  "name": "Sri Kumaran Agro",
+  "description": "Farmer purchase accounts, bill-wise credit & debit ledger, payments, and field visit management for Sri Kumaran Agro Service.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

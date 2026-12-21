@@ -1,0 +1,49 @@
+{
+  "name": "Sri Kumaran Agro Service",
+  "short_name": "Sri Kumaran Agro",
+  "description": "Farmer Account Passbook, Bills, QR ID, Field Visits, and Verified Account Services for Sri Kumaran Agro Service.",
+  "id": "/pwa/",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "theme_color": "#14532D",
+  "background_color": "#14532D",
+  "lang": "en-IN",
+  "dir": "ltr",
+  "categories": ["business", "finance", "utilities"],
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon.svg",
+      "sizes": "192x192 512x512",
+      "type": "image/svg+xml",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Digital Passbook",
+      "short_name": "Passbook",
+      "url": "./index.html#passbook",
+      "icons": [{ "src": "./icon.svg", "sizes": "192x192", "type": "image/svg+xml" }]
+    },
+    {
+      "name": "My Bills",
+      "short_name": "Bills",
+      "url": "./index.html#bills",
+      "icons": [{ "src": "./icon.svg", "sizes": "192x192", "type": "image/svg+xml" }]
+    },
+    {
+      "name": "Pay My Account",
+      "short_name": "Pay Now",
+      "url": "./index.html#pay-now",
+      "icons": [{ "src": "./icon.svg", "sizes": "192x192", "type": "image/svg+xml" }]
+    }
+  ]
+}

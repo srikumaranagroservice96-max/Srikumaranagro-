@@ -10,6 +10,7 @@ data class PwaVersionResponse(
     val version: String = "1.1.0",
     @Json(name = "web_push_public_key") val webPushPublicKey: String = "",
     @Json(name = "push_provider") val pushProvider: String = "in_app_polling",
+    @Json(name = "fcm_configured") val fcmConfigured: Boolean = false,
 )
 
 @JsonClass(generateAdapter = true)
@@ -18,6 +19,7 @@ data class PaginatedNotificationsResponse(
     val page: Int = 1,
     val limit: Int = 20,
     val total: Int = 0,
+    @Json(name = "unread_count") val unreadCount: Int = 0,
     @Json(name = "has_more") val hasMore: Boolean = false,
 )
 
@@ -28,12 +30,20 @@ data class NotificationPreferences(
     @Json(name = "advisory_enabled") val advisoryEnabled: Boolean = true,
     @Json(name = "offers_enabled") val offersEnabled: Boolean = true,
     @Json(name = "statement_alerts_enabled") val statementAlertsEnabled: Boolean = true,
+    @Json(name = "push_enabled") val pushEnabled: Boolean = true,
+    @Json(name = "field_visit_alerts_enabled") val fieldVisitAlertsEnabled: Boolean = true,
+    @Json(name = "credit_reminders_enabled") val creditRemindersEnabled: Boolean = true,
+    @Json(name = "announcement_alerts_enabled") val announcementAlertsEnabled: Boolean = true,
+    @Json(name = "preferred_language") val preferredLanguage: String = "en",
 )
 
 @JsonClass(generateAdapter = true)
 data class PushSubscribeRequest(
-    val channel: String = "android_local_sync",
+    val channel: String = "fcm_android",
     val endpoint: String,
+    @Json(name = "device_token") val deviceToken: String = "",
+    val platform: String = "android",
+    @Json(name = "app_version") val appVersion: String = "",
     @Json(name = "p256dh") val p256dh: String = "",
     @Json(name = "auth_key") val authKey: String = "",
     @Json(name = "device_label") val deviceLabel: String = "Android App",

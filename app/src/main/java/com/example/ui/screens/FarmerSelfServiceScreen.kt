@@ -72,6 +72,7 @@ import com.example.ui.theme.DebitRed
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.ForestGreenDark
 import com.example.ui.theme.FreshGreen
+import com.example.ui.theme.agroPrimaryButtonColors
 import com.example.ui.theme.HarvestGold
 import com.example.ui.theme.SoftMintContainer
 import com.example.ui.theme.StatusDueBg
@@ -88,192 +89,6 @@ import com.example.util.QrCodeUtil
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-
-@Composable
-fun FarmerPassbookScreen(
-    farmer: Farmer,
-    passbook: FarmerPassbookResponse,
-    statusMessage: String?,
-    errorMessage: String?,
-    onFilterDates: (String?, String?) -> Unit,
-    onBack: () -> Unit,
-) {
-    BackHandler(onBack = onBack)
-    var fromDate by remember { mutableStateOf(passbook.periodFrom.orEmpty()) }
-    var toDate by remember { mutableStateOf(passbook.periodTo.orEmpty()) }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
-    ) {
-        Surface(color = ForestGreenDark, modifier = Modifier.fillMaxWidth()) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp),
-            ) {
-                IconButton(onClick = onBack, modifier = Modifier.testTag("passbook_back_button")) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
-                }
-                Spacer(modifier = Modifier.width(4.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Digital Passbook", style = MaterialTheme.typography.titleLarge, color = Color.White, fontWeight = FontWeight.Bold)
-                    Text("Read-only verified ledger • ${passbook.farmerCode.ifBlank { farmer.farmerCode }}", style = MaterialTheme.typography.bodySmall, color = SoftMintContainer)
-                }
-                IconButton(onClick = { onFilterDates(fromDate.ifBlank { null }, toDate.ifBlank { null }) }) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "Refresh passbook", tint = Color.White)
-                }
-            }
-        }
-
-        if (!errorMessage.isNullOrBlank()) {
-            Surface(color = StatusDueBg, modifier = Modifier.fillMaxWidth()) {
-                Text(errorMessage, color = StatusDueText, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
-            }
-        }
-        if (!statusMessage.isNullOrBlank()) {
-            Surface(color = StatusPaidBg, modifier = Modifier.fillMaxWidth()) {
-                Text(statusMessage, color = StatusPaidText, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
-            }
-        }
-
-        LazyColumn(
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            item {
-                Card(
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                ) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = passbook.fullName.ifBlank { farmer.fullName },
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = "Farmer ID: ${passbook.farmerCode.ifBlank { farmer.farmerCode }}  •  Last Txn: ${passbook.lastTransactionDate?.take(10) ?: "—"}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
-                        DetailRow("Opening Balance", CurrencyFormatter.formatInr(passbook.openingBalance))
-                        DetailRow("Total Purchases (Debit)", CurrencyFormatter.formatInr(passbook.totalPurchases), valueColor = DebitRed)
-                        DetailRow("Total Payments (Credit)", CurrencyFormatter.formatInr(passbook.totalPayments), valueColor = CreditGreen)
-                        DetailRow("Available Credit Limit", CurrencyFormatter.formatInr(passbook.availableCredit), valueColor = StatusInfoText)
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
-                        DetailRow(
-                            "Closing / Outstanding",
-                            CurrencyFormatter.formatInr(passbook.closingBalance),
-                            valueColor = if (passbook.closingBalance > 0) DebitRed else CreditGreen,
-                            boldValue = true,
-                        )
-                    }
-                }
-            }
-
-            item {
-                Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Filter by Date (YYYY-MM-DD)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            OutlinedTextField(
-                                value = fromDate,
-                                onValueChange = { fromDate = it },
-                                label = { Text("From") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f),
-                            )
-                            OutlinedTextField(
-                                value = toDate,
-                                onValueChange = { toDate = it },
-                                label = { Text("To") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            OutlinedButton(
-                                onClick = {
-                                    fromDate = ""
-                                    toDate = ""
-                                    onFilterDates(null, null)
-                                },
-                                modifier = Modifier.weight(1f).height(48.dp),
-                            ) { Text("All") }
-                            Button(
-                                onClick = { onFilterDates(fromDate.ifBlank { null }, toDate.ifBlank { null }) },
-                                colors = ButtonDefaults.buttonColors(containerColor = ForestGreen),
-                                modifier = Modifier.weight(1f).height(48.dp).testTag("passbook_apply_filter"),
-                            ) { Text("Apply") }
-                        }
-                    }
-                }
-            }
-
-            if (passbook.transactions.isEmpty()) {
-                item {
-                    AgroEmptyState(
-                        icon = Icons.Rounded.MenuBook,
-                        title = "No Passbook Transactions",
-                        body = "Bills and recorded payments from Sri Kumaran Agro Service will appear here automatically.",
-                    )
-                }
-            } else {
-                items(passbook.transactions, key = { it.id.ifBlank { "${it.txnDate}_${it.referenceNumber}" } }) { txn ->
-                    val isDebit = txn.debitAmount > 0
-                    Card(
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(txn.referenceNumber.ifBlank { txn.txnType }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                    Text(txn.txnDate.take(10), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                StatusBadge(
-                                    label = txn.status,
-                                    textColor = if (isDebit) StatusDueText else StatusPaidText,
-                                    backgroundColor = if (isDebit) StatusDueBg else StatusPaidBg,
-                                )
-                            }
-                            if (txn.description.isNotBlank()) {
-                                Text(txn.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
-                            Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                                Text(
-                                    text = if (isDebit) "Dr ${CurrencyFormatter.formatInr(txn.debitAmount)}" else "Cr ${CurrencyFormatter.formatInr(txn.creditAmount)}",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = if (isDebit) DebitRed else CreditGreen,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                Text(
-                                    text = "Bal: ${CurrencyFormatter.formatInr(txn.runningBalance)}",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
 
 @Composable
 fun FarmerQrIdScreen(
@@ -480,7 +295,7 @@ fun FarmerQrIdScreen(
                         showConfirmRegen = false
                         onRegenerate()
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = FreshGreen),
+                    colors = agroPrimaryButtonColors(),
                 ) { Text("Regenerate") }
             },
             dismissButton = { TextButton(onClick = { showConfirmRegen = false }) { Text("Cancel") } },
@@ -572,7 +387,7 @@ fun FarmerCertificatesScreen(
                         }
                         Button(
                             onClick = { onRequestCertificate(periodFrom.ifBlank { null }, asOfDate.ifBlank { today }) },
-                            colors = ButtonDefaults.buttonColors(containerColor = FreshGreen),
+                            colors = agroPrimaryButtonColors(),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth().height(50.dp).testTag("request_certificate_button"),
                         ) {

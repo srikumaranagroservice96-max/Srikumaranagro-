@@ -34,6 +34,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -74,13 +75,19 @@ import com.example.ui.components.SummaryMetricCard
 import com.example.ui.theme.CreditGreen
 import com.example.ui.theme.DebitRed
 import com.example.ui.theme.ForestGreen
+import com.example.ui.theme.ForestGreenDark
 import com.example.ui.theme.FreshGreen
+import com.example.ui.theme.PrimaryInk
+import com.example.ui.theme.PureWhite
+import com.example.ui.theme.SoftMintContainer
 import com.example.ui.theme.StatusDueBg
 import com.example.ui.theme.StatusDueText
 import com.example.ui.theme.StatusInfoBg
 import com.example.ui.theme.StatusInfoText
 import com.example.ui.theme.StatusPaidBg
 import com.example.ui.theme.StatusPaidText
+import com.example.ui.theme.agroDebitInk
+import com.example.ui.theme.agroPrimaryButtonColors
 import com.example.ui.viewmodel.AdminTab
 import com.example.ui.viewmodel.MainUiState
 import com.example.util.CurrencyFormatter
@@ -105,9 +112,14 @@ fun AdminPortalScreen(
     onUpdateVisit: (String, UpdateVisitRequest, () -> Unit) -> Unit,
     onCreateStaff: (CreateStaffRequest, () -> Unit) -> Unit,
     onSendBillWhatsApp: (String) -> Unit,
-    onSendStatementWhatsApp: (String, String) -> Unit,
+    onSendPaymentWhatsApp: (String) -> Unit,
+    onSendStatementWhatsApp: (String, String, String, String?, String?) -> Unit,
     onSendReminderWhatsApp: (String) -> Unit,
+    onSendManualWhatsApp: (String, String, String) -> Unit,
+    onSendBulkWhatsApp: (com.example.data.model.SendWhatsAppBulkRequest, (com.example.data.model.SendWhatsAppBulkResponse) -> Unit) -> Unit,
     onRetryWhatsApp: (String) -> Unit,
+    onRefreshWhatsAppHub: (String, String, String) -> Unit,
+    onUpdateWhatsAppTemplate: (String, com.example.data.model.UpdateWhatsAppTemplateRequest) -> Unit,
     onSaveReminderSettings: (com.example.data.model.ReminderSettings) -> Unit,
     onToggleFarmerConsent: (Farmer) -> Unit,
     onUpdateFarmerCredit: (String, UpdateFarmerCreditRequest, () -> Unit) -> Unit,
@@ -169,6 +181,30 @@ fun AdminPortalScreen(
     onSyncOfflineDrafts: () -> Unit,
     onRetryOfflineDraft: (String) -> Unit,
     onDeleteOfflineDraft: (String) -> Unit,
+    // Push Notifications Control Panel callbacks
+    onRefreshAdminNotifications: (String) -> Unit,
+    onSearchNotificationFarmers: (String) -> Unit,
+    onPreviewAdminNotification: (com.example.data.model.NotificationPreviewRequest) -> Unit,
+    onClearNotificationPreview: () -> Unit,
+    onProcessScheduledCampaigns: () -> Unit,
+    onToggleAdminNotificationCategory: (String, Boolean, Boolean) -> Unit,
+    onSaveAdminReminderSchedule: (com.example.data.model.ReminderScheduleSettings) -> Unit,
+    onSaveAdminNotificationBranding: (com.example.data.model.NotificationBrandingSettings) -> Unit,
+    onSendAdminNotificationCampaign: (com.example.data.model.CreateNotificationCampaignRequest, () -> Unit) -> Unit,
+    onRunAdminCreditReminders: () -> Unit,
+    onRetryAdminNotificationLog: (String) -> Unit,
+    // Phase 3: Automated Credit Reminder System callbacks
+    onRefreshCreditCollection: (String) -> Unit,
+    onUpdateCreditStage: (String, com.example.data.model.UpdateCreditStageRequest) -> Unit,
+    onSaveCreditQuietHours: (com.example.data.model.CreditReminderSettings) -> Unit,
+    onToggleFarmerRemindersPaused: (String, Boolean, String) -> Unit,
+    onRunCreditReminderScheduler: (Boolean) -> Unit,
+    onRetryCreditSchedule: (String) -> Unit,
+    // Phase 5: Admin Digital Passbook Control callbacks
+    onOpenAdminFarmerPassbook: (String, String, String?, String?, String) -> Unit,
+    onRecordAdminLedgerAdjustment: (String, com.example.data.model.AdminPassbookAdjustmentRequest, () -> Unit) -> Unit,
+    onReverseAdminLedgerEntry: (String, String, String, () -> Unit) -> Unit,
+    onResolveAdminCorrectionRequest: (String, String, String, () -> Unit) -> Unit,
 ) {
     val s = stringsFor(uiState.language)
     val allowedTabs = remember(role) {
@@ -179,8 +215,10 @@ fun AdminPortalScreen(
                 AdminTab.POS,
                 AdminTab.OFFLINE_BILLING,
                 AdminTab.FARMERS,
+                AdminTab.PASSBOOK,
                 AdminTab.CREDIT,
                 AdminTab.OVERDUE,
+                AdminTab.CREDIT_COLLECTION,
                 AdminTab.INVENTORY,
                 AdminTab.PURCHASES,
                 AdminTab.SUPPLIERS,
@@ -192,6 +230,7 @@ fun AdminPortalScreen(
                 AdminTab.VISITS,
                 AdminTab.LOYALTY,
                 AdminTab.WHATSAPP,
+                AdminTab.NOTIFICATIONS,
                 AdminTab.QR_SCANNER,
                 AdminTab.SELF_SERVICE_ADMIN,
                 AdminTab.REPORTS,
@@ -214,6 +253,7 @@ fun AdminPortalScreen(
                 AdminTab.OFFLINE_BILLING,
                 AdminTab.QR_SCANNER,
                 AdminTab.FARMERS,
+                AdminTab.PASSBOOK,
                 AdminTab.CREDIT,
                 AdminTab.OVERDUE,
                 AdminTab.INVENTORY,
@@ -227,7 +267,7 @@ fun AdminPortalScreen(
                 AdminTab.REPORTS,
                 AdminTab.ACCOUNTING_REPORTS,
             )
-            UserRole.COLLECTION_STAFF -> listOf(AdminTab.COLLECTOR, AdminTab.QR_SCANNER, AdminTab.OVERDUE, AdminTab.PAYMENTS)
+            UserRole.COLLECTION_STAFF -> listOf(AdminTab.COLLECTOR, AdminTab.PASSBOOK, AdminTab.CREDIT_COLLECTION, AdminTab.QR_SCANNER, AdminTab.OVERDUE, AdminTab.PAYMENTS)
             UserRole.FIELD_OFFICER -> listOf(AdminTab.VISITS, AdminTab.QR_SCANNER)
             UserRole.FARMER -> emptyList()
         }
@@ -243,8 +283,8 @@ fun AdminPortalScreen(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column {
-                        Text(s.adminDashboard, style = MaterialTheme.typography.titleLarge, color = androidx.compose.ui.graphics.Color.White, fontWeight = FontWeight.Bold)
-                        Text("${staff.fullName.ifBlank { staff.email }} • ${role.apiValue.replace('_', ' ').uppercase()}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primaryContainer)
+                        Text(s.adminDashboard, style = MaterialTheme.typography.titleLarge, color = PureWhite, fontWeight = FontWeight.Bold)
+                        Text("${staff.fullName.ifBlank { staff.email }} • ${role.apiValue.replace('_', ' ').uppercase()}", style = MaterialTheme.typography.bodySmall, color = SoftMintContainer)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         LanguageTogglePill(uiState.language, onToggleLanguage, onDarkBackground = true)
@@ -267,8 +307,10 @@ fun AdminPortalScreen(
                             AdminTab.POS -> "POS"
                             AdminTab.OFFLINE_BILLING -> "Offline"
                             AdminTab.FARMERS -> s.farmers
+                            AdminTab.PASSBOOK -> "Passbook"
                             AdminTab.CREDIT -> "Credit"
                             AdminTab.OVERDUE -> "Overdue"
+                            AdminTab.CREDIT_COLLECTION -> "Credit Hub"
                             AdminTab.INVENTORY -> "Inventory"
                             AdminTab.PURCHASES -> "Purchases"
                             AdminTab.SUPPLIERS -> "Suppliers"
@@ -280,6 +322,7 @@ fun AdminPortalScreen(
                             AdminTab.COLLECTOR -> "Collector"
                             AdminTab.VISITS -> s.fieldVisits
                             AdminTab.WHATSAPP -> s.whatsappTab
+                            AdminTab.NOTIFICATIONS -> "Alerts"
                             AdminTab.QR_SCANNER -> "QR Scan"
                             AdminTab.SELF_SERVICE_ADMIN -> "Self-Svc"
                             AdminTab.LOYALTY -> "Rewards"
@@ -296,7 +339,19 @@ fun AdminPortalScreen(
                         FilterChip(
                             selected = uiState.adminTab == tab,
                             onClick = { onSelectTab(tab) },
-                            label = { Text(label) },
+                            label = { Text(label, fontWeight = if (uiState.adminTab == tab) FontWeight.Bold else FontWeight.Medium) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = ForestGreenDark,
+                                labelColor = PureWhite,
+                                selectedContainerColor = PureWhite,
+                                selectedLabelColor = ForestGreenDark,
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = uiState.adminTab == tab,
+                                borderColor = SoftMintContainer.copy(alpha = 0.55f),
+                                selectedBorderColor = PureWhite,
+                            ),
                         )
                     }
                 }
@@ -361,6 +416,17 @@ fun AdminPortalScreen(
                 onClearFarmerLedger,
                 onUpdateFarmerProfile,
             )
+            AdminTab.PASSBOOK -> AdminPassbookControlPane(
+                role = role,
+                farmers = uiState.adminFarmers,
+                selectedPassbook = uiState.adminSelectedPassbook,
+                correctionRequests = uiState.adminCorrectionRequests,
+                isLoading = uiState.isLoading,
+                onOpenFarmerPassbook = onOpenAdminFarmerPassbook,
+                onRecordAdjustment = onRecordAdminLedgerAdjustment,
+                onReverseEntry = onReverseAdminLedgerEntry,
+                onResolveCorrection = onResolveAdminCorrectionRequest,
+            )
             AdminTab.CREDIT -> AdminCreditManagementPane(
                 role = role,
                 uiState = uiState,
@@ -371,6 +437,17 @@ fun AdminPortalScreen(
                 uiState = uiState,
                 onSendReminder = onSendReminderWhatsApp,
                 onRecordCollectionClick = { onSelectTab(AdminTab.PAYMENTS) },
+            )
+            AdminTab.CREDIT_COLLECTION -> AdminCreditCollectionPane(
+                isMasterAdmin = role == UserRole.MASTER_ADMIN,
+                canPauseFarmers = role == UserRole.MASTER_ADMIN || role == UserRole.BRANCH_MANAGER,
+                dashboard = uiState.creditCollectionDashboard,
+                onRefresh = onRefreshCreditCollection,
+                onUpdateStage = onUpdateCreditStage,
+                onSaveQuietHours = onSaveCreditQuietHours,
+                onToggleFarmerPause = onToggleFarmerRemindersPaused,
+                onRunScheduler = onRunCreditReminderScheduler,
+                onRetrySchedule = onRetryCreditSchedule,
             )
             AdminTab.INVENTORY -> AdminInventoryPane(
                 role = role,
@@ -417,11 +494,35 @@ fun AdminPortalScreen(
                 role = role,
                 uiState = uiState,
                 onSendBill = onSendBillWhatsApp,
+                onSendPayment = onSendPaymentWhatsApp,
                 onSendStatement = onSendStatementWhatsApp,
                 onSendReminder = onSendReminderWhatsApp,
+                onSendManual = onSendManualWhatsApp,
+                onSendBulk = onSendBulkWhatsApp,
                 onRetryMessage = onRetryWhatsApp,
+                onRefreshHub = onRefreshWhatsAppHub,
+                onUpdateTemplate = onUpdateWhatsAppTemplate,
                 onSaveReminderSettings = onSaveReminderSettings,
                 onToggleConsent = onToggleFarmerConsent,
+            )
+            AdminTab.NOTIFICATIONS -> AdminNotificationsPane(
+                isMasterAdmin = role == UserRole.MASTER_ADMIN,
+                overview = uiState.adminNotificationsOverview,
+                logs = uiState.adminNotificationLogs,
+                logFilter = uiState.adminNotificationLogFilter,
+                farmerSearchResults = uiState.notificationFarmerSearchResults,
+                previewResult = uiState.notificationPreview,
+                onRefresh = onRefreshAdminNotifications,
+                onSearchFarmers = onSearchNotificationFarmers,
+                onPreviewNotification = onPreviewAdminNotification,
+                onClearPreview = onClearNotificationPreview,
+                onProcessScheduled = onProcessScheduledCampaigns,
+                onToggleCategory = onToggleAdminNotificationCategory,
+                onSaveSchedule = onSaveAdminReminderSchedule,
+                onSaveBranding = onSaveAdminNotificationBranding,
+                onSendCampaign = onSendAdminNotificationCampaign,
+                onRunCreditReminders = onRunAdminCreditReminders,
+                onRetryLog = onRetryAdminNotificationLog,
             )
             AdminTab.QR_SCANNER -> AdminQrScannerPane(
                 role = role,
@@ -557,7 +658,7 @@ private fun AdminFarmersPane(
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                 )
-                Button(onClick = { showAdd = true }, colors = ButtonDefaults.buttonColors(containerColor = FreshGreen)) {
+                Button(onClick = { showAdd = true }, colors = agroPrimaryButtonColors()) {
                     Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
                 }
             }
@@ -693,7 +794,7 @@ private fun AdminProductsPane(
     var showAdd by remember { mutableStateOf(false) }
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
-            Button(onClick = { showAdd = true }, colors = ButtonDefaults.buttonColors(containerColor = FreshGreen), modifier = Modifier.fillMaxWidth()) {
+            Button(onClick = { showAdd = true }, colors = agroPrimaryButtonColors(), modifier = Modifier.fillMaxWidth()) {
                 Icon(Icons.Rounded.Add, null)
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Add Product")
@@ -709,7 +810,7 @@ private fun AdminProductsPane(
                             Text(p.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             Text("${p.brand} • ${p.packSize} • GST ${p.gstPercent}%", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Text(CurrencyFormatter.formatInr(p.sellingPrice), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = ForestGreen)
+                        Text(CurrencyFormatter.formatInr(p.sellingPrice), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                     }
                 }
             }
@@ -867,6 +968,7 @@ private fun AdminBillingPane(
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = if (creditBlocked) StatusDueBg else StatusPaidBg,
+                    contentColor = PrimaryInk,
                     border = BorderStroke(1.dp, (if (creditBlocked) StatusDueText else StatusPaidText).copy(alpha = 0.35f)),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
@@ -1038,7 +1140,7 @@ private fun AdminBillingPane(
                         Text("Bill Ready: ${createdNo ?: createdId}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                         Button(
                             onClick = { onSendBillWhatsApp(createdId) },
-                            colors = ButtonDefaults.buttonColors(containerColor = FreshGreen),
+                            colors = agroPrimaryButtonColors(),
                             modifier = Modifier.fillMaxWidth().testTag("post_bill_send_whatsapp"),
                         ) { Text("Send Bill on WhatsApp") }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -1060,7 +1162,7 @@ private fun AdminBillingPane(
         var overrideReason by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showCreditDialog = false },
-            title = { Text("Farmer Credit Limit Exceeded", color = DebitRed, fontWeight = FontWeight.Bold) },
+            title = { Text("Farmer Credit Limit Exceeded", color = agroDebitInk(), fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
@@ -1079,7 +1181,7 @@ private fun AdminBillingPane(
                             onRequestCreditOverride(selectedFarmer.id, previewTotal, paidVal, overrideReason.trim())
                             showCreditDialog = false
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = ForestGreen),
+                        colors = agroPrimaryButtonColors(),
                         modifier = Modifier.fillMaxWidth().testTag("request_credit_override_button"),
                     ) { Text("Request Admin Approval") }
                     OutlinedButton(
@@ -1098,7 +1200,7 @@ private fun AdminBillingPane(
                         paid = "0"
                         notes = ""
                     },
-                ) { Text("Cancel Bill", color = DebitRed) }
+                ) { Text("Cancel Bill", color = agroDebitInk()) }
             },
         )
     }
@@ -1149,7 +1251,7 @@ private fun AdminPaymentsPane(
                     }
                 },
                 enabled = farmerId.isNotBlank() && (amount.toDoubleOrNull() ?: 0.0) > 0 && !uiState.isLoading,
-                colors = ButtonDefaults.buttonColors(containerColor = FreshGreen),
+                colors = agroPrimaryButtonColors(),
                 modifier = Modifier.fillMaxWidth().height(52.dp).testTag("record_payment_button"),
             ) {
                 Icon(Icons.Rounded.Payments, null)

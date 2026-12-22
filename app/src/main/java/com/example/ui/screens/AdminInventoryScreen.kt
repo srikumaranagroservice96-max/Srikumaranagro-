@@ -66,6 +66,7 @@ import com.example.ui.theme.CreditGreen
 import com.example.ui.theme.DebitRed
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.FreshGreen
+import com.example.ui.theme.agroPrimaryButtonColors
 import com.example.ui.theme.StatusDueBg
 import com.example.ui.theme.StatusDueText
 import com.example.ui.theme.StatusInfoBg
@@ -211,7 +212,7 @@ fun AdminInventoryPane(
                                 }
                                 Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                                     Text("Stock: ${p.currentStock} (Min ${p.minStockAlertLevel})", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-                                    Text("Sell: ${CurrencyFormatter.formatInr(p.sellingPrice)}", style = MaterialTheme.typography.bodySmall, color = ForestGreen, fontWeight = FontWeight.Bold)
+                                    Text("Sell: ${CurrencyFormatter.formatInr(p.sellingPrice)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                                 }
                                 if (p.preferredSupplierName.isNotBlank() || !p.sku.isNullOrBlank()) {
                                     Text(
@@ -293,7 +294,7 @@ fun AdminInventoryPane(
                                     StatusBadge(StockStatus.fromApi(alert.stockStatus).label, StatusDueText, StatusDueBg)
                                 }
                                 Text("Current: ${alert.currentStock} • Min Alert: ${alert.minStockAlertLevel} • Avg Sales: ${alert.avgSalesQuantity}/mo", style = MaterialTheme.typography.bodySmall)
-                                Text("Suggested Reorder: ${alert.suggestedReorderQty} • Supplier: ${alert.preferredSupplierName.ifBlank { "Unassigned" }}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = ForestGreen)
+                                Text("Suggested Reorder: ${alert.suggestedReorderQty} • Supplier: ${alert.preferredSupplierName.ifBlank { "Unassigned" }}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
                                 Text("Last Purchase: ${alert.lastPurchaseDate ?: "—"}", style = MaterialTheme.typography.labelSmall)
                             }
                         }
@@ -383,7 +384,7 @@ fun AdminInventoryPane(
                         onTransferStock(TransferStockRequest(p.id, null, qty.toDoubleOrNull() ?: 0.0, p.storageLocation, toLoc.trim(), reason.trim())) { transferTarget = null }
                     },
                     enabled = (qty.toDoubleOrNull() ?: 0.0) > 0 && toLoc.isNotBlank(),
-                    colors = ButtonDefaults.buttonColors(containerColor = FreshGreen),
+                    colors = agroPrimaryButtonColors(),
                 ) { Text("Transfer") }
             },
             dismissButton = { TextButton(onClick = { transferTarget = null }) { Text("Cancel") } },

@@ -39,6 +39,8 @@ import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -71,10 +73,13 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -92,13 +97,19 @@ import com.example.ui.theme.EmeraldBright
 import com.example.ui.theme.EmeraldGlow
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.ForestGreenDark
+import com.example.ui.theme.LightInputBorder
 import com.example.ui.theme.LuminousEmerald
 import com.example.ui.theme.MetallicSilver
 import com.example.ui.theme.MidnightEmerald
+import com.example.ui.theme.PrimaryInk
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SageSurface
 import com.example.ui.theme.SecondaryInk
 import com.example.ui.theme.SoftMintContainer
+import com.example.ui.theme.StatusDueBg
+import com.example.ui.theme.StatusDueText
+import com.example.ui.theme.agroLightFieldColors
+import com.example.ui.theme.agroPrimaryButtonColors
 import com.example.ui.viewmodel.MainUiState
 import kotlinx.coroutines.launch
 
@@ -133,6 +144,7 @@ fun AuthScreen(
     var otpCode by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
     var showRegDialog by remember { mutableStateOf(false) }
     var showResetDialog by remember { mutableStateOf(false) }
 
@@ -181,12 +193,7 @@ fun AuthScreen(
         v
     }
 
-    val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedBorderColor = EmeraldAccent,
-        focusedLabelColor = ForestGreen,
-        unfocusedBorderColor = CardBorder,
-        cursorColor = EmeraldAccent,
-    )
+    val fieldColors = agroLightFieldColors()
 
     Box(
         modifier = Modifier
@@ -293,25 +300,26 @@ fun AuthScreen(
                     style = MaterialTheme.typography.titleLarge,
                     letterSpacing = 1.2.sp,
                     fontWeight = FontWeight.Bold,
-                    color = MetallicSilver,
+                    color = PureWhite,
                     textAlign = TextAlign.Center,
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = "Your trusted agriculture business platform.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.80f),
+                    color = PureWhite.copy(alpha = 0.92f),
                     textAlign = TextAlign.Center,
                 )
             }
 
             Spacer(modifier = Modifier.height(22.dp))
 
-            // Floating Holographic Glass Login Card
+            // Solid high-contrast white login card (always readable in light & dark mode)
             Surface(
                 shape = RoundedCornerShape(28.dp),
-                color = PureWhite.copy(alpha = 0.96f),
-                border = BorderStroke(1.3.dp, LuminousEmerald.copy(alpha = 0.58f)),
+                color = PureWhite,
+                contentColor = PrimaryInk,
+                border = BorderStroke(1.5.dp, LuminousEmerald.copy(alpha = 0.72f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 480.dp)
@@ -345,24 +353,34 @@ fun AuthScreen(
                     Spacer(modifier = Modifier.height(16.dp))
 
                     // Strictly ONLY Farmer Login & Admin Login
+                    val tabColors = SegmentedButtonDefaults.colors(
+                        activeContainerColor = ForestGreen,
+                        activeContentColor = PureWhite,
+                        activeBorderColor = ForestGreen,
+                        inactiveContainerColor = Color(0xFFEAF2EC),
+                        inactiveContentColor = ForestGreenDark,
+                        inactiveBorderColor = LightInputBorder,
+                    )
                     SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                         SegmentedButton(
                             selected = authTab == 0,
                             onClick = { authTab = 0 },
                             shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                            colors = tabColors,
                             icon = { Icon(Icons.Rounded.PhoneAndroid, null, Modifier.size(16.dp)) },
                             modifier = Modifier.testTag("tab_farmer_otp"),
                         ) {
-                            Text("Farmer Login", maxLines = 1)
+                            Text("Farmer Login", maxLines = 1, fontWeight = FontWeight.SemiBold)
                         }
                         SegmentedButton(
                             selected = authTab == 1,
                             onClick = { authTab = 1 },
                             shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                            colors = tabColors,
                             icon = { Icon(Icons.Rounded.AdminPanelSettings, null, Modifier.size(16.dp)) },
                             modifier = Modifier.testTag("tab_admin_login"),
                         ) {
-                            Text("Admin Login", maxLines = 1)
+                            Text("Admin Login", maxLines = 1, fontWeight = FontWeight.SemiBold)
                         }
                     }
 
@@ -384,12 +402,14 @@ fun AuthScreen(
                     ) {
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.errorContainer,
+                            color = StatusDueBg,
+                            border = BorderStroke(1.dp, StatusDueText.copy(alpha = 0.35f)),
                             modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
                         ) {
                             Text(
                                 text = uiState.errorMessage.orEmpty(),
-                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                color = StatusDueText,
+                                fontWeight = FontWeight.Medium,
                                 style = MaterialTheme.typography.bodySmall,
                                 modifier = Modifier.padding(12.dp),
                             )
@@ -403,11 +423,13 @@ fun AuthScreen(
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = SoftMintContainer,
+                            border = BorderStroke(1.dp, ForestGreen.copy(alpha = 0.35f)),
                             modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
                         ) {
                             Text(
                                 text = uiState.statusMessage.orEmpty(),
                                 color = ForestGreenDark,
+                                fontWeight = FontWeight.Medium,
                                 style = MaterialTheme.typography.bodySmall,
                                 modifier = Modifier.padding(12.dp),
                             )
@@ -519,6 +541,7 @@ fun AuthScreen(
                                     value = email,
                                     onValueChange = { email = it },
                                     label = { Text("Admin Email ID") },
+                                    placeholder = { Text("Enter Admin email") },
                                     leadingIcon = { Icon(Icons.Rounded.AdminPanelSettings, null, tint = ForestGreen) },
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                                     singleLine = true,
@@ -531,8 +554,18 @@ fun AuthScreen(
                                     value = password,
                                     onValueChange = { password = it },
                                     label = { Text(s.passwordLabel) },
+                                    placeholder = { Text("Enter password") },
                                     leadingIcon = { Icon(Icons.Rounded.Lock, null, tint = ForestGreen) },
-                                    visualTransformation = PasswordVisualTransformation(),
+                                    trailingIcon = {
+                                        IconButton(onClick = { showPassword = !showPassword }) {
+                                            Icon(
+                                                imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                                contentDescription = if (showPassword) "Hide password" else "Show password",
+                                                tint = ForestGreen,
+                                            )
+                                        }
+                                    },
+                                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                                     singleLine = true,
                                     shape = RoundedCornerShape(14.dp),
@@ -593,19 +626,26 @@ fun AuthScreen(
         var resetEmail by remember { mutableStateOf(email) }
         AlertDialog(
             onDismissRequest = { showResetDialog = false },
-            title = { Text("Reset Admin Password") },
+            containerColor = PureWhite,
+            titleContentColor = ForestGreenDark,
+            textContentColor = PrimaryInk,
+            title = { Text("Reset Admin Password", fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         "Enter your registered Admin email ID to register a secure password reset request.",
                         style = MaterialTheme.typography.bodySmall,
+                        color = SecondaryInk,
                     )
                     OutlinedTextField(
                         value = resetEmail,
                         onValueChange = { resetEmail = it },
                         label = { Text("Admin Email ID") },
+                        placeholder = { Text("admin@example.com") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                         singleLine = true,
+                        colors = agroLightFieldColors(),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -617,19 +657,20 @@ fun AuthScreen(
                         showResetDialog = false
                     },
                     enabled = resetEmail.contains("@"),
+                    colors = agroPrimaryButtonColors(),
                 ) {
                     Text("Request Reset")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showResetDialog = false }) { Text("Cancel") }
+                TextButton(onClick = { showResetDialog = false }) { Text("Cancel", color = ForestGreenDark) }
             },
         )
     }
 }
 
 /**
- * Progressive 6-box luminous OTP input backed by a real BasicTextField
+ * Progressive 6-box high-contrast OTP input backed by a real BasicTextField
  * so typing, backspace, SMS autofill, and paste all work natively.
  */
 @Composable
@@ -643,6 +684,8 @@ private fun LuminousOtpBoxes(
         onValueChange = onValueChange,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
         singleLine = true,
+        textStyle = TextStyle(color = Color.Transparent),
+        cursorBrush = SolidColor(ForestGreen),
         modifier = modifier,
         decorationBox = {
             Row(
@@ -654,19 +697,19 @@ private fun LuminousOtpBoxes(
                     val isFilled = char != null
                     val isActive = index == value.length
                     val boxScale by androidx.compose.animation.core.animateFloatAsState(
-                        targetValue = if (isFilled) 1.045f else 1f,
+                        targetValue = if (isFilled) 1.04f else 1f,
                         animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
                         label = "otp_box_scale_$index",
                     )
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = if (isFilled) SoftMintContainer.copy(alpha = 0.72f) else PureWhite,
+                        color = if (isFilled) SoftMintContainer else Color(0xFFF4F9F5),
                         border = BorderStroke(
-                            width = if (isActive || isFilled) 1.8.dp else 1.dp,
+                            width = if (isActive || isFilled) 2.dp else 1.5.dp,
                             color = when {
-                                isActive -> EmeraldBright
+                                isActive -> ForestGreen
                                 isFilled -> EmeraldAccent
-                                else -> CardBorder
+                                else -> LightInputBorder
                             },
                         ),
                         modifier = Modifier
@@ -679,10 +722,10 @@ private fun LuminousOtpBoxes(
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Text(
-                                text = char?.toString() ?: "",
+                                text = char?.toString() ?: if (isActive) "|" else "",
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold,
-                                color = ForestGreenDark,
+                                color = if (isFilled) ForestGreenDark else ForestGreen,
                             )
                         }
                     }
@@ -699,6 +742,7 @@ private fun FarmerRegistrationDialog(
     onSubmit: (String, String, String, String) -> Unit,
 ) {
     val s = stringsFor(language)
+    val colors = agroLightFieldColors()
     var name by remember { mutableStateOf("") }
     var mob by remember { mutableStateOf("") }
     var village by remember { mutableStateOf("") }
@@ -706,31 +750,41 @@ private fun FarmerRegistrationDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(s.requestRegistration) },
+        containerColor = PureWhite,
+        titleContentColor = ForestGreenDark,
+        textContentColor = PrimaryInk,
+        title = { Text(s.requestRegistration, fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text(s.fullName) }, singleLine = true)
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+            ) {
+                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text(s.fullName) }, singleLine = true, colors = colors, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(
                     value = mob,
                     onValueChange = { mob = it.filter { c -> c.isDigit() }.take(10) },
                     label = { Text(s.mobileNumber) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                     singleLine = true,
+                    colors = colors,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedTextField(value = village, onValueChange = { village = it }, label = { Text(s.village) }, singleLine = true)
-                OutlinedTextField(value = district, onValueChange = { district = it }, label = { Text(s.district) }, singleLine = true)
+                OutlinedTextField(value = village, onValueChange = { village = it }, label = { Text(s.village) }, singleLine = true, colors = colors, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = district, onValueChange = { district = it }, label = { Text(s.district) }, singleLine = true, colors = colors, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth())
             }
         },
         confirmButton = {
             Button(
                 onClick = { onSubmit(name, mob, village, district) },
                 enabled = name.isNotBlank() && mob.length == 10 && village.isNotBlank(),
+                colors = agroPrimaryButtonColors(),
             ) {
                 Text(s.submit)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(s.cancel) }
+            TextButton(onClick = onDismiss) { Text(s.cancel, color = ForestGreenDark) }
         },
     )
 }

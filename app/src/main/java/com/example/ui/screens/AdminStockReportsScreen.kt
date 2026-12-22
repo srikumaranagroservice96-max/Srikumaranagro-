@@ -121,7 +121,7 @@ fun AdminStockReportsPane(
                         Text("${selectedType.label} Report", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                         Text("${report.rows.size} rows", style = MaterialTheme.typography.bodySmall)
                     }
-                    Text(CurrencyFormatter.formatInr(report.totalValue), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = ForestGreen)
+                    Text(CurrencyFormatter.formatInr(report.totalValue), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                 }
             }
         }
@@ -158,7 +158,7 @@ fun AdminStockReportsPane(
                         if (r.subtitle.isNotBlank()) Text(r.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                             Text(listOf(r.metric1, r.metric2).filter { it.isNotBlank() }.joinToString(" • "), style = MaterialTheme.typography.bodySmall)
-                            Text(CurrencyFormatter.formatInr(r.value), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = ForestGreen)
+                            Text(CurrencyFormatter.formatInr(r.value), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                         }
                     }
                 }

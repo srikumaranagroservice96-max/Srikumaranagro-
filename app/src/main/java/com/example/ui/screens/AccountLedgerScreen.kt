@@ -52,6 +52,7 @@ import com.example.data.model.PaymentMode
 import com.example.ui.components.AgroEmptyState
 import com.example.ui.components.StatusBadge
 import com.example.ui.theme.CreditGreen
+import com.example.ui.theme.agroCreditInk
 import com.example.ui.theme.DebitRed
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.StatusPaidBg
@@ -154,6 +155,103 @@ fun AccountLedgerScreen(
                         style = MaterialTheme.typography.labelMedium,
                         color = androidx.compose.ui.graphics.Color(0xFFFEF3C7),
                     )
+                }
+                val summary = uiState.farmerAccountSummary
+                if (summary != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    HorizontalDivider(color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.22f))
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column {
+                            Text(
+                                if (uiState.language == AppLanguage.TAMIL) "மொத்த கொள்முதல்" else "Total Purchases",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                            )
+                            Text(
+                                CurrencyFormatter.formatInr(summary.totalPurchases),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = androidx.compose.ui.graphics.Color.White,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                if (uiState.language == AppLanguage.TAMIL) "மொத்த கட்டணம்" else "Total Payments",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                            )
+                            Text(
+                                CurrencyFormatter.formatInr(summary.totalPayments),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = androidx.compose.ui.graphics.Color(0xFFBBF7D0),
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                if (uiState.language == AppLanguage.TAMIL) "காலதாமதம்" else "Overdue Amount",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                            )
+                            Text(
+                                CurrencyFormatter.formatInr(summary.overdueAmount),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = if (summary.overdueAmount > 0.01) androidx.compose.ui.graphics.Color(0xFFFECACA) else androidx.compose.ui.graphics.Color.White,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                    if (!summary.lastPaymentDate.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = (if (uiState.language == AppLanguage.TAMIL) "கடைசி கட்டணம்: " else "Last Payment: ") +
+                                CurrencyFormatter.formatDateShort(summary.lastPaymentDate),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                        )
+                    }
+                }
+            }
+        }
+
+        val dueBills = uiState.farmerAccountSummary?.billDueDates.orEmpty()
+        if (dueBills.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Card(
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.fillMaxWidth().testTag("bill_due_dates_card"),
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        if (uiState.language == AppLanguage.TAMIL) "பில் கெடு தேதிகள்" else "Bill-wise Due Dates",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    dueBills.take(4).forEach { bd ->
+                        Row(
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                "#${bd.billNumber} • ${CurrencyFormatter.formatDateShort(bd.dueDate)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (bd.isOverdue) com.example.ui.theme.agroDebitInk() else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                CurrencyFormatter.formatInr(bd.balanceDue) + if (bd.isOverdue) " (${bd.daysFromDue}d late)" else "",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (bd.isOverdue) com.example.ui.theme.agroDebitInk() else MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -334,7 +432,7 @@ private fun PaymentCard(payment: Payment, language: AppLanguage) {
                 }
                 Column(horizontalAlignment = Alignment.End) {
                     Text(s.amountPaid, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(CurrencyFormatter.formatInr(payment.amountPaid), style = MaterialTheme.typography.titleMedium, color = CreditGreen, fontWeight = FontWeight.Bold)
+                    Text(CurrencyFormatter.formatInr(payment.amountPaid), style = MaterialTheme.typography.titleMedium, color = agroCreditInk(), fontWeight = FontWeight.Bold)
                 }
             }
             if (!payment.referenceNote.isNullOrBlank()) {

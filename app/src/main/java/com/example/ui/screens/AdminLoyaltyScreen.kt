@@ -48,6 +48,7 @@ import com.example.data.model.LoyaltyFarmerSummary
 import com.example.data.model.LoyaltySettings
 import com.example.ui.theme.CreditGreen
 import com.example.ui.theme.DebitRed
+import com.example.ui.theme.agroCreditInk
 import com.example.util.CurrencyFormatter
 import com.example.util.LoyaltyReportExporter
 
@@ -145,7 +146,7 @@ fun AdminLoyaltyPane(
                                 Text("${f.membershipLevel.uppercase()} • Earned: ${f.totalPointsEarned} • Redeemed: ${f.totalPointsRedeemed}", style = MaterialTheme.typography.labelSmall)
                             }
                             Column(horizontalAlignment = Alignment.End) {
-                                Text("${f.pointsBalance} pts", fontWeight = FontWeight.Bold, color = CreditGreen)
+                                Text("${f.pointsBalance} pts", fontWeight = FontWeight.Bold, color = agroCreditInk())
                                 if (isMasterAdmin) {
                                     TextButton(onClick = { adjustTarget = f }) { Text("Adjust") }
                                 }
@@ -172,7 +173,7 @@ fun AdminLoyaltyPane(
                                 Text(rw.title, fontWeight = FontWeight.Bold)
                                 Text("${rw.rewardType.replace("_", " ")} • Value ${CurrencyFormatter.formatInr(rw.benefitValueInr)}", style = MaterialTheme.typography.bodySmall)
                             }
-                            Text("${rw.pointsRequired} pts", fontWeight = FontWeight.Bold, color = CreditGreen)
+                            Text("${rw.pointsRequired} pts", fontWeight = FontWeight.Bold, color = agroCreditInk())
                         }
                     }
                 }

@@ -73,6 +73,9 @@ import com.example.data.model.Product
 import com.example.ui.theme.CreditGreen
 import com.example.ui.theme.DebitRed
 import com.example.ui.theme.HarvestGold
+import com.example.ui.theme.agroCreditInk
+import com.example.ui.theme.agroDebitInk
+import com.example.ui.theme.agroWarningInk
 import com.example.util.CurrencyFormatter
 import com.example.util.GstInvoiceExporter
 import java.util.UUID
@@ -280,7 +283,7 @@ fun AdminPosBillingPane(
                         }
                     }
                     cameraPermissionMessage?.let { msg ->
-                        Text(msg, style = MaterialTheme.typography.bodySmall, color = HarvestGold)
+                        Text(msg, style = MaterialTheme.typography.bodySmall, color = agroWarningInk())
                     }
                     OutlinedTextField(
                         value = searchQuery,
@@ -331,10 +334,10 @@ fun AdminPosBillingPane(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 if (line.selectedBatchNumber != null) {
-                                    Text("Batch: ${line.selectedBatchNumber}", style = MaterialTheme.typography.labelSmall, color = CreditGreen)
+                                    Text("Batch: ${line.selectedBatchNumber}", style = MaterialTheme.typography.labelSmall, color = agroCreditInk())
                                 }
                                 if (line.warnings.isNotEmpty()) {
-                                    Text(line.warnings.joinToString("; "), style = MaterialTheme.typography.labelSmall, color = DebitRed)
+                                    Text(line.warnings.joinToString("; "), style = MaterialTheme.typography.labelSmall, color = agroDebitInk())
                                 }
                             }
                             IconButton(onClick = { if (idx >= 0) cart.removeAt(idx) }) {
@@ -431,7 +434,7 @@ fun AdminPosBillingPane(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Default.Warning, contentDescription = null, tint = DebitRed, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Farmer Credit Limit Exceeded", color = DebitRed, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                            Text("Farmer Credit Limit Exceeded", color = agroDebitInk(), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
                         }
                     }
 

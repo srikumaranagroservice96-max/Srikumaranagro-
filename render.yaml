@@ -3,14 +3,16 @@ services:
     name: sri-kumaran-agro-service-api
     env: node
     rootDir: backend
-    plan: starter
-    buildCommand: npm install
+    plan: free
+    buildCommand: npm ci --omit=dev
     startCommand: npm start
     healthCheckPath: /api/health
     autoDeploy: true
     envVars:
       - key: NODE_ENV
         value: production
+      - key: NODE_VERSION
+        value: "20"
       # Render injects PORT automatically; backend binds to 0.0.0.0:process.env.PORT
       - key: SUPABASE_URL
         sync: false

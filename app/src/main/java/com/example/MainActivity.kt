@@ -90,12 +90,29 @@ import com.example.ui.viewmodel.SessionState
 import com.example.util.Phase9Exporter
 
 class MainActivity : ComponentActivity() {
+    private val pendingNotificationIntent = mutableStateOf<android.content.Intent?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        pendingNotificationIntent.value = intent
         setContent {
             val vm: AgroViewModel = viewModel()
             val uiState by vm.uiState.collectAsStateWithLifecycle()
+            val activeNotifIntent by pendingNotificationIntent
+
+            androidx.compose.runtime.LaunchedEffect(activeNotifIntent, uiState.session) {
+                val targetIntent = activeNotifIntent ?: return@LaunchedEffect
+                if (uiState.session is SessionState.FarmerSignedIn) {
+                    val targetType = targetIntent.getStringExtra(com.example.util.LocalNotificationHelper.EXTRA_TARGET_TYPE)
+                    val targetId = targetIntent.getStringExtra(com.example.util.LocalNotificationHelper.EXTRA_TARGET_ID)
+                    val notifId = targetIntent.getStringExtra(com.example.util.LocalNotificationHelper.EXTRA_NOTIFICATION_ID)
+                    if (!targetType.isNullOrBlank() || !notifId.isNullOrBlank()) {
+                        vm.handleNotificationTap(targetType, targetId, notifId)
+                        pendingNotificationIntent.value = null
+                    }
+                }
+            }
 
             SriKumaranAgroTheme(isTamil = uiState.language == AppLanguage.TAMIL) {
                 AnimatedContent(
@@ -170,9 +187,13 @@ class MainActivity : ComponentActivity() {
                                 FarmerPassbookScreen(
                                     farmer = session.farmer,
                                     passbook = uiState.farmerPassbook,
+                                    selectedBillDetail = uiState.selectedPassbookBillDetail,
                                     statusMessage = uiState.statusMessage,
                                     errorMessage = uiState.errorMessage,
-                                    onFilterDates = vm::loadFarmerPassbook,
+                                    onFilterPassbook = { from, to, mode, sort -> vm.loadFarmerPassbook(from, to, mode, sort) },
+                                    onOpenBillDetail = vm::openPassbookBillDetail,
+                                    onClearBillDetail = vm::clearPassbookBillDetail,
+                                    onSubmitCorrection = vm::submitFarmerCorrectionRequest,
                                     onBack = { vm.setFarmerOverlay(FarmerOverlay.NONE) },
                                 )
                             }
@@ -213,10 +234,21 @@ class MainActivity : ComponentActivity() {
                             ) {
                                 FarmerNotificationsScreen(
                                     notifications = uiState.notifications,
+                                    unreadCount = uiState.unreadNotificationsCount,
+                                    activeCategory = uiState.notificationCategoryFilter,
                                     hasMore = uiState.notificationsHasMore,
                                     prefs = uiState.notificationPrefs,
+                                    pushFcmConfigured = uiState.pushFcmConfigured,
+                                    pushDeviceStatus = uiState.pushDeviceStatus,
+                                    registeredDevices = uiState.registeredPushDevices,
+                                    onFilterCategory = vm::filterNotificationsByCategory,
                                     onLoadMore = vm::loadMoreNotifications,
                                     onMarkRead = vm::markNotificationRead,
+                                    onMarkAllRead = vm::markAllNotificationsRead,
+                                    onDeleteNotification = vm::deleteNotification,
+                                    onClearAll = vm::clearAllNotifications,
+                                    onOpenTarget = { n -> vm.handleNotificationTap(n.targetType, n.targetId, n.id) },
+                                    onSyncPushDevice = { vm.syncPushToken(silent = false) },
                                     onSavePrefs = vm::saveNotificationPreferences,
                                     onBack = { vm.setFarmerOverlay(FarmerOverlay.NONE) },
                                 )
@@ -279,9 +311,14 @@ class MainActivity : ComponentActivity() {
                                     onUpdateVisit = vm::updateFieldVisit,
                                     onCreateStaff = vm::createStaff,
                                     onSendBillWhatsApp = vm::sendBillOnWhatsApp,
-                                    onSendStatementWhatsApp = vm::sendStatementOnWhatsApp,
+                                    onSendPaymentWhatsApp = vm::sendPaymentReceiptOnWhatsApp,
+                                    onSendStatementWhatsApp = { f, p, t, from, to -> vm.sendStatementOnWhatsApp(f, p, t, from, to) },
                                     onSendReminderWhatsApp = vm::sendReminderOnWhatsApp,
+                                    onSendManualWhatsApp = vm::sendManualWhatsApp,
+                                    onSendBulkWhatsApp = vm::sendBulkWhatsApp,
                                     onRetryWhatsApp = vm::retryWhatsAppMessage,
+                                    onRefreshWhatsAppHub = vm::refreshWhatsAppHub,
+                                    onUpdateWhatsAppTemplate = vm::updateWhatsAppTemplate,
                                     onSaveReminderSettings = vm::saveReminderSettings,
                                     onToggleFarmerConsent = vm::adminToggleFarmerWhatsAppConsent,
                                     onUpdateFarmerCredit = vm::updateFarmerCredit,
@@ -340,6 +377,27 @@ class MainActivity : ComponentActivity() {
                                     onSyncOfflineDrafts = vm::syncOfflineBillDrafts,
                                     onRetryOfflineDraft = vm::retryRejectedDraft,
                                     onDeleteOfflineDraft = vm::removeOfflineBillDraft,
+                                    onRefreshAdminNotifications = { st -> vm.refreshAdminNotifications(st) },
+                                    onSearchNotificationFarmers = vm::searchNotificationFarmers,
+                                    onPreviewAdminNotification = vm::previewAdminNotification,
+                                    onClearNotificationPreview = vm::clearNotificationPreview,
+                                    onProcessScheduledCampaigns = vm::processScheduledNotificationCampaigns,
+                                    onToggleAdminNotificationCategory = vm::toggleAdminNotificationCategory,
+                                    onSaveAdminReminderSchedule = vm::saveAdminReminderSchedule,
+                                    onSaveAdminNotificationBranding = vm::saveAdminNotificationBranding,
+                                    onSendAdminNotificationCampaign = vm::sendAdminNotificationCampaign,
+                                    onRunAdminCreditReminders = vm::runAdminCreditReminders,
+                                    onRetryAdminNotificationLog = vm::retryAdminNotificationLog,
+                                    onRefreshCreditCollection = vm::refreshCreditCollectionDashboard,
+                                    onUpdateCreditStage = vm::updateCreditStageConfig,
+                                    onSaveCreditQuietHours = vm::saveCreditQuietHours,
+                                    onToggleFarmerRemindersPaused = vm::toggleFarmerRemindersPaused,
+                                    onRunCreditReminderScheduler = vm::runCreditReminderScheduler,
+                                    onRetryCreditSchedule = vm::retryCreditSchedule,
+                                    onOpenAdminFarmerPassbook = { id, mode, from, to, sort -> vm.openAdminFarmerPassbook(id, mode, from, to, sort) },
+                                    onRecordAdminLedgerAdjustment = vm::recordAdminLedgerAdjustment,
+                                    onReverseAdminLedgerEntry = vm::reverseAdminLedgerEntry,
+                                    onResolveAdminCorrectionRequest = vm::resolveAdminCorrectionRequest,
                                 )
                             }
                         }
@@ -355,6 +413,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        pendingNotificationIntent.value = intent
     }
 }
 
@@ -487,9 +551,11 @@ private fun FarmerShell(
                                 },
                                 label = { Text(item.label, maxLines = 1) },
                                 colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = ForestGreen,
-                                    selectedTextColor = ForestGreen,
-                                    indicatorColor = SoftMintContainer,
+                                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                 ),
                                 modifier = Modifier.testTag(item.testTag),
                             )

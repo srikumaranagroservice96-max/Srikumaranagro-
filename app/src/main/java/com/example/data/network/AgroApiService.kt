@@ -27,6 +27,7 @@ import retrofit2.http.Body
 import retrofit2.http.GET
 import retrofit2.http.PATCH
 import retrofit2.http.POST
+import retrofit2.http.PUT
 import retrofit2.http.Path
 import retrofit2.http.Query
 
@@ -130,7 +131,23 @@ interface AgroApiService {
     ): Farmer
 
     @GET("admin/whatsapp/messages")
-    suspend fun getWhatsAppMessages(): ItemsResponse<com.example.data.model.WhatsAppMessageLog>
+    suspend fun getWhatsAppMessages(
+        @Query("type") type: String = "all",
+        @Query("status") status: String = "all",
+        @Query("q") q: String = "",
+    ): ItemsResponse<com.example.data.model.WhatsAppMessageLog>
+
+    @GET("admin/whatsapp/overview")
+    suspend fun getWhatsAppOverview(): com.example.data.model.WhatsAppOverviewResponse
+
+    @GET("admin/whatsapp/templates")
+    suspend fun getWhatsAppTemplates(): com.example.data.model.WhatsAppTemplatesResponse
+
+    @PUT("admin/whatsapp/templates/{templateKey}")
+    suspend fun updateWhatsAppTemplate(
+        @Path("templateKey") templateKey: String,
+        @Body request: com.example.data.model.UpdateWhatsAppTemplateRequest,
+    ): com.example.data.model.UpdateWhatsAppTemplateResponse
 
     @GET("admin/whatsapp/reminder-settings")
     suspend fun getReminderSettings(): com.example.data.model.ReminderSettings
@@ -141,11 +158,20 @@ interface AgroApiService {
     @POST("admin/whatsapp/send-bill")
     suspend fun sendBillOnWhatsApp(@Body request: com.example.data.model.SendWhatsAppBillRequest): com.example.data.model.WhatsAppMessageLog
 
+    @POST("admin/whatsapp/send-payment")
+    suspend fun sendPaymentReceiptOnWhatsApp(@Body request: com.example.data.model.SendWhatsAppPaymentRequest): com.example.data.model.WhatsAppMessageLog
+
     @POST("admin/whatsapp/send-statement")
     suspend fun sendStatementOnWhatsApp(@Body request: com.example.data.model.SendWhatsAppStatementRequest): com.example.data.model.WhatsAppMessageLog
 
     @POST("admin/whatsapp/send-reminder")
     suspend fun sendReminderOnWhatsApp(@Body request: com.example.data.model.SendWhatsAppReminderRequest): com.example.data.model.WhatsAppMessageLog
+
+    @POST("admin/whatsapp/send-manual")
+    suspend fun sendManualWhatsApp(@Body request: com.example.data.model.SendWhatsAppManualRequest): com.example.data.model.WhatsAppMessageLog
+
+    @POST("admin/whatsapp/send-bulk")
+    suspend fun sendBulkWhatsApp(@Body request: com.example.data.model.SendWhatsAppBulkRequest): com.example.data.model.SendWhatsAppBulkResponse
 
     @POST("admin/whatsapp/retry/{id}")
     suspend fun retryWhatsAppMessage(@Path("id") messageId: String): com.example.data.model.WhatsAppMessageLog
@@ -457,6 +483,8 @@ interface AgroApiService {
     suspend fun getFarmerPassbook(
         @Query("from") from: String? = null,
         @Query("to") to: String? = null,
+        @Query("mode") mode: String = "all",
+        @Query("sort") sort: String = "asc",
     ): com.example.data.model.FarmerPassbookResponse
 
     @GET("farmer/qr-id")
@@ -523,7 +551,17 @@ interface AgroApiService {
     suspend fun getFarmerNotificationsPaged(
         @Query("page") page: Int = 1,
         @Query("limit") limit: Int = 20,
+        @Query("category") category: String = "all",
     ): com.example.data.model.PaginatedNotificationsResponse
+
+    @POST("farmer/notifications/read-all")
+    suspend fun markAllNotificationsRead(): Map<String, Boolean>
+
+    @retrofit2.http.DELETE("farmer/notifications/{id}")
+    suspend fun deleteFarmerNotification(@Path("id") id: String): Map<String, Boolean>
+
+    @retrofit2.http.DELETE("farmer/notifications")
+    suspend fun clearFarmerNotifications(): Map<String, Boolean>
 
     @GET("farmer/notification-prefs")
     suspend fun getNotificationPreferences(): com.example.data.model.NotificationPreferences
@@ -535,6 +573,69 @@ interface AgroApiService {
 
     @POST("push/subscribe")
     suspend fun subscribePush(@Body request: com.example.data.model.PushSubscribeRequest): Map<String, @JvmSuppressWildcards Any>
+
+    @POST("push/unsubscribe")
+    suspend fun unsubscribePush(@Body request: Map<String, String>): Map<String, Boolean>
+
+    @GET("farmer/push/devices")
+    suspend fun getFarmerPushDevices(): com.example.data.model.PushDevicesResponse
+
+    // Admin Notification Control Panel
+    @GET("admin/notifications/overview")
+    suspend fun getAdminNotificationsOverview(): com.example.data.model.AdminNotificationsOverviewResponse
+
+    @retrofit2.http.PUT("admin/notifications/categories/{key}")
+    suspend fun updateNotificationCategory(
+        @Path("key") key: String,
+        @Body request: com.example.data.model.NotificationCategoryUpdateRequest,
+    ): com.example.data.model.NotificationCategorySetting
+
+    @retrofit2.http.PUT("admin/notifications/reminder-schedule")
+    suspend fun saveReminderSchedule(
+        @Body request: com.example.data.model.ReminderScheduleSettings,
+    ): com.example.data.model.ReminderScheduleSettings
+
+    @retrofit2.http.PUT("admin/notifications/branding")
+    suspend fun saveNotificationBranding(
+        @Body request: com.example.data.model.NotificationBrandingSettings,
+    ): com.example.data.model.NotificationBrandingSettings
+
+    @GET("admin/notifications/farmers/search")
+    suspend fun searchNotificationFarmers(
+        @Query("q") query: String = "",
+    ): ItemsResponse<com.example.data.model.NotificationFarmerMatch>
+
+    @POST("admin/notifications/preview")
+    suspend fun previewAdminNotification(
+        @Body request: com.example.data.model.NotificationPreviewRequest,
+    ): com.example.data.model.NotificationPreviewResponse
+
+    @POST("admin/notifications/campaigns")
+    suspend fun sendNotificationCampaign(
+        @Body request: com.example.data.model.CreateNotificationCampaignRequest,
+    ): com.example.data.model.CampaignDispatchResponse
+
+    @POST("admin/notifications/campaigns/process-scheduled")
+    suspend fun processScheduledCampaigns(): com.example.data.model.ProcessScheduledResponse
+
+    @POST("admin/notifications/credit-reminders/run")
+    suspend fun runCreditReminders(): com.example.data.model.RunCreditRemindersResponse
+
+    @POST("admin/notifications/order-ready")
+    suspend fun sendOrderReadyNotification(
+        @Body request: com.example.data.model.OrderReadyNotifyRequest,
+    ): Map<String, @JvmSuppressWildcards Any>
+
+    @GET("admin/notifications/logs")
+    suspend fun getNotificationDeliveryLogs(
+        @Query("status") status: String = "all",
+        @Query("limit") limit: Int = 80,
+    ): ItemsResponse<com.example.data.model.NotificationDeliveryLog>
+
+    @POST("admin/notifications/logs/{id}/retry")
+    suspend fun retryNotificationDelivery(
+        @Path("id") id: String,
+    ): com.example.data.model.RetryDeliveryResponse
 
     @GET("farmer/payment-intents")
     suspend fun getFarmerPaymentIntents(): ItemsResponse<com.example.data.model.FarmerPaymentIntent>
@@ -551,4 +652,78 @@ interface AgroApiService {
     suspend fun syncOfflineBills(
         @Body request: com.example.data.model.OfflineSyncRequest,
     ): com.example.data.model.OfflineSyncResponse
+
+    @GET("admin/credit-collection/dashboard")
+    suspend fun getCreditCollectionDashboard(
+        @Query("q") q: String = "",
+    ): com.example.data.model.CreditCollectionDashboardResponse
+
+    @PUT("admin/credit-collection/stages/{stageKey}")
+    suspend fun updateCreditStageConfig(
+        @Path("stageKey") stageKey: String,
+        @Body request: com.example.data.model.UpdateCreditStageRequest,
+    ): com.example.data.model.UpdateCreditStageResponse
+
+    @PUT("admin/credit-collection/quiet-hours")
+    suspend fun updateCreditQuietHours(
+        @Body request: com.example.data.model.CreditReminderSettings,
+    ): com.example.data.model.UpdateQuietHoursResponse
+
+    @PATCH("admin/credit-collection/farmers/{id}/pause")
+    suspend fun toggleFarmerRemindersPaused(
+        @Path("id") farmerId: String,
+        @Body request: com.example.data.model.PauseFarmerRemindersRequest,
+    ): Map<String, @JvmSuppressWildcards Any>
+
+    @POST("admin/credit-collection/run-scheduler")
+    suspend fun runCreditReminderScheduler(
+        @Body request: com.example.data.model.RunCreditSchedulerRequest,
+    ): com.example.data.model.RunCreditSchedulerResponse
+
+    @POST("admin/credit-collection/schedules/{id}/retry")
+    suspend fun retryCreditReminderSchedule(
+        @Path("id") scheduleId: String,
+    ): com.example.data.model.RetryCreditScheduleResponse
+
+    // Phase 5: Farmer Digital Passbook, Bill-Wise Details, Verification & Admin Control
+    @GET("farmer/bills/{id}/detail")
+    suspend fun getFarmerBillDetail(
+        @Path("id") billId: String,
+    ): com.example.data.model.PassbookBillDetailResponse
+
+    @POST("farmer/correction-requests")
+    suspend fun createFarmerCorrectionRequest(
+        @Body request: com.example.data.model.CreateCorrectionRequestBody,
+    ): com.example.data.model.CorrectionRequestSingleResponse
+
+    @GET("admin/passbook/{farmerId}")
+    suspend fun getAdminFarmerPassbook(
+        @Path("farmerId") farmerId: String,
+        @Query("mode") mode: String = "all",
+        @Query("from") from: String? = null,
+        @Query("to") to: String? = null,
+        @Query("sort") sort: String = "asc",
+    ): com.example.data.model.FarmerPassbookResponse
+
+    @POST("admin/passbook/{farmerId}/adjust")
+    suspend fun recordAdminLedgerAdjustment(
+        @Path("farmerId") farmerId: String,
+        @Body request: com.example.data.model.AdminPassbookAdjustmentRequest,
+    ): com.example.data.model.AdminPassbookAdjustmentResponse
+
+    @POST("admin/ledger/reverse")
+    suspend fun reverseLedgerEntry(
+        @Body request: com.example.data.model.ReverseLedgerEntryRequest,
+    ): Map<String, @JvmSuppressWildcards Any>
+
+    @GET("admin/correction-requests")
+    suspend fun getAdminCorrectionRequests(
+        @Query("status") status: String = "all",
+    ): com.example.data.model.CorrectionRequestsListResponse
+
+    @PATCH("admin/correction-requests/{id}")
+    suspend fun resolveAdminCorrectionRequest(
+        @Path("id") id: String,
+        @Body request: com.example.data.model.ResolveCorrectionRequestBody,
+    ): com.example.data.model.CorrectionRequestSingleResponse
 }

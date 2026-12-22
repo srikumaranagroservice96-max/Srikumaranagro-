@@ -11,11 +11,66 @@ import {
   sendMiniMothOtp,
   verifyMiniMothOtp,
 } from './minimothOtp.js';
+import {
+  buildEventNotification,
+  computeNextRetryIso,
+  getPushProviderStatus,
+  isFcmConfigured,
+  makeCampaignDedupKey,
+  normalizePriority,
+  resolveFarmerLanguage,
+  resolveTargetFarmers,
+  sanitizeHttpsUrl,
+  sendFcmMessage,
+} from './pushService.js';
+import {
+  DEFAULT_REMINDER_STAGES,
+  buildCreditReminderCopy,
+  computeBillDueDate,
+  computeCreditCollectionSummary,
+  computeDaysFromDue,
+  getIstDateParts,
+  isWithinQuietHours,
+  planBillSchedules,
+} from './creditReminderEngine.js';
+import {
+  WA_DEFAULT_TEMPLATES,
+  buildBillPdfBuffer,
+  buildPaymentReceiptPdfBuffer,
+  buildStatementPdfBuffer,
+  buildWhatsAppBillPayload,
+  buildWhatsAppPaymentPayload,
+  buildWhatsAppReminderPayload,
+  buildWhatsAppStatementPayload,
+  computeNextWaRetryIso,
+  createPdfAccessToken,
+  getWhatsAppProviderStatus,
+  isWhatsAppConfigured,
+  normalizeWaMobile,
+  sendWhatsAppCloudMessage,
+  uploadWhatsAppMedia,
+  verifyMetaWebhookSignature,
+  verifyPdfAccessToken,
+} from './whatsappService.js';
+import {
+  buildBillDetail,
+  buildPassbookCsv,
+  buildPassbookPdfBuffer,
+  computePassbookLedger,
+  resolveStatementRange,
+} from './passbookService.js';
 
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
-app.use(express.json({ limit: '2mb' }));
+app.use(express.json({
+  limit: '2mb',
+  verify: (req, _res, buf) => {
+    if (req.originalUrl && req.originalUrl.startsWith('/api/webhooks/whatsapp')) {
+      req.rawBody = Buffer.from(buf);
+    }
+  },
+}));
 
 // Minimal production security headers (no extra dependency needed)
 app.use((_req, res, next) => {
@@ -986,11 +1041,64 @@ app.post('/api/auth/staff/confirm-password-reset', async (req, res) => {
 // ─── Farmer Dashboard, Bills, Ledger, Payments, Visits ───────────────────────
 app.get('/api/farmer/dashboard', requireAuth, requireRoles('farmer'), async (req, res) => {
   const farmerId = req.user.farmer_id;
-  const [{ data: farmer }, { data: latestBill }] = await Promise.all([
+  const [{ data: farmer }, { data: latestBill }, { data: allBills }, { data: allPayments }, { data: remCfg }] = await Promise.all([
     supabase.from('farmers').select('*').eq('id', farmerId).single(),
     supabase.from('bills').select('*').eq('farmer_id', farmerId).order('bill_date', { ascending: false }).limit(1).maybeSingle(),
+    supabase.from('bills').select('id, bill_number, bill_date, due_date, total_amount, amount_paid, balance_due, is_cancelled').eq('farmer_id', farmerId).order('due_date', { ascending: true }),
+    supabase.from('payments').select('amount_paid, payment_date, created_at, status').eq('farmer_id', farmerId).order('payment_date', { ascending: false }),
+    supabase.from('payment_reminder_settings').select('default_due_days, timezone').eq('id', 1).maybeSingle(),
   ]);
-  res.json({ farmer, latest_bill: latestBill });
+
+  const fallbackDueDays = Number(remCfg?.default_due_days || farmer?.credit_due_period_days || 30);
+  const todayIst = getIstDateParts(new Date(), remCfg?.timezone || 'Asia/Kolkata').dateIso;
+  const validBills = (allBills || []).filter((b) => !b.is_cancelled);
+  const validPayments = (allPayments || []).filter((p) => !['cancelled', 'failed'].includes(String(p.status || '').toLowerCase()));
+
+  const totalPurchases = Math.round(validBills.reduce((s, b) => s + Number(b.total_amount || 0), 0) * 100) / 100;
+  const totalPayments = Math.round(validPayments.reduce((s, p) => s + Number(p.amount_paid || 0), 0) * 100) / 100;
+
+  let overdueAmount = 0;
+  let billBalanceSum = 0;
+  const billDueDates = [];
+  for (const b of validBills) {
+    const dueAmt = Math.round(Number(b.balance_due || 0) * 100) / 100;
+    if (dueAmt <= 0.01) continue;
+    billBalanceSum += dueAmt;
+    const dueDate = computeBillDueDate({ ...b, credit_due_period_days: farmer?.credit_due_period_days }, fallbackDueDays);
+    const daysFromDue = computeDaysFromDue(dueDate, todayIst);
+    if (daysFromDue > 0) overdueAmount += dueAmt;
+    billDueDates.push({
+      bill_id: b.id,
+      bill_number: b.bill_number || '',
+      bill_date: String(b.bill_date || '').slice(0, 10),
+      due_date: dueDate,
+      total_amount: Number(b.total_amount || 0),
+      amount_paid: Number(b.amount_paid || 0),
+      balance_due: dueAmt,
+      days_from_due: daysFromDue,
+      is_overdue: daysFromDue > 0,
+    });
+  }
+  billDueDates.sort((a, b) => a.due_date.localeCompare(b.due_date));
+
+  const lastPaymentDate = validPayments.length
+    ? String(validPayments[0].payment_date || validPayments[0].created_at || '').slice(0, 10)
+    : null;
+
+  res.json({
+    farmer,
+    latest_bill: latestBill,
+    account_summary: {
+      total_purchases: totalPurchases,
+      total_payments: totalPayments,
+      outstanding_credit: Math.round(Number(farmer?.outstanding_balance ?? billBalanceSum) * 100) / 100,
+      overdue_amount: Math.round(overdueAmount * 100) / 100,
+      last_payment_date: lastPaymentDate,
+      next_due_date: billDueDates[0]?.due_date || farmer?.payment_due_date || null,
+      unpaid_bills_count: billDueDates.length,
+      bill_due_dates: billDueDates.slice(0, 20),
+    },
+  });
 });
 
 app.get('/api/farmer/bills', requireAuth, requireRoles('farmer'), async (req, res) => {
@@ -1055,6 +1163,370 @@ app.get('/api/farmer/field-visits', requireAuth, requireRoles('farmer'), async (
   res.json({ items: data || [] });
 });
 
+app.get('/api/farmer/notifications', requireAuth, requireRoles('farmer'), async (req, res) => {
+  const { data, error } = await supabase
+    .from('notifications')
+    .select('*')
+    .eq('farmer_id', req.user.farmer_id)
+    .order('created_at', { ascending: false })
+    .limit(100);
+  if (error) return res.status(500).json({ error: error.message });
+  const visible = (data || []).filter((n) => n.deleted_by_farmer !== true);
+  res.json({ items: visible });
+});
+
+// ─── Core Admin / Staff Routes (Farmers, Products, Field Visits, Staff) ─────
+app.get('/api/admin/farmers', requireAuth, requireRoles('master_admin', 'branch_manager', 'billing_staff', 'collection_staff', 'field_officer'), async (req, res) => {
+  let query = supabase
+    .from('farmers')
+    .select('*')
+    .order('full_name', { ascending: true });
+  const q = String(req.query.q || '').trim();
+  if (q) {
+    const safe = q.replace(/[%_,()]/g, ' ').trim();
+    if (safe) {
+      query = query.or(`full_name.ilike.%${safe}%,farmer_code.ilike.%${safe}%,mobile_number.ilike.%${safe}%,village.ilike.%${safe}%`);
+    }
+  }
+  const { data, error } = await query;
+  if (error) return res.status(500).json({ error: error.message });
+  res.json({ items: data || [] });
+});
+
+app.post('/api/admin/farmers', requireAuth, requireRoles('master_admin', 'branch_manager', 'billing_staff'), async (req, res) => {
+  try {
+    const b = req.body || {};
+    const fullName = String(b.full_name || '').trim();
+    if (!fullName) return res.status(400).json({ error: 'Farmer full name is required.' });
+    const mobile = normalizeIndianMobile10(b.mobile_number);
+    const farmerCode = String(b.farmer_code || '').trim().toUpperCase() || `SKAS-F-${Date.now().toString().slice(-6)}`;
+    const openingBalance = Math.max(0, Number(b.opening_balance || 0));
+    const creditLimit = Math.max(0, Number(b.credit_limit || 0));
+
+    const { data, error } = await supabase
+      .from('farmers')
+      .insert({
+        farmer_code: farmerCode,
+        full_name: fullName,
+        mobile_number: mobile,
+        village: String(b.village || '').trim(),
+        district: String(b.district || '').trim(),
+        credit_limit: creditLimit,
+        opening_balance: openingBalance,
+        outstanding_balance: openingBalance,
+        is_approved: true,
+        is_active: true,
+        created_by: req.user.staff_id || null,
+      })
+      .select()
+      .single();
+
+    if (error) {
+      if (error.code === '23505') {
+        return res.status(409).json({ error: 'A farmer with this mobile number or farmer code already exists.' });
+      }
+      return res.status(400).json({ error: error.message });
+    }
+
+    if (openingBalance > 0) {
+      await supabase.from('account_ledger').insert({
+        farmer_id: data.id,
+        txn_date: new Date().toISOString().slice(0, 10),
+        entry_type: 'debit',
+        reference_number: `OPEN-${data.farmer_code}`,
+        description: 'Opening Balance',
+        debit_amount: openingBalance,
+        credit_amount: 0,
+        running_balance: openingBalance,
+        created_by: req.user.staff_id || null,
+      });
+    }
+
+    await logAudit(req, 'FARMER_CREATED', 'farmer', data.id, { farmer_code: data.farmer_code, opening_balance: openingBalance });
+    res.status(201).json(data);
+  } catch (err) {
+    if (err instanceof MiniMothError) {
+      return res.status(err.status).json({ error: err.message });
+    }
+    res.status(500).json({ error: err.message || 'Unable to create farmer.' });
+  }
+});
+
+app.patch('/api/admin/farmers/:id/status', requireAuth, requireRoles('master_admin', 'branch_manager'), async (req, res) => {
+  const isActive = Boolean(req.body?.is_active);
+  const { data: existing } = await supabase
+    .from('farmers')
+    .select('id, token_version')
+    .eq('id', req.params.id)
+    .maybeSingle();
+  if (!existing) return res.status(404).json({ error: 'Farmer not found.' });
+
+  const updates = {
+    is_active: isActive,
+    updated_at: new Date().toISOString(),
+  };
+  if (!isActive) {
+    updates.token_version = Number(existing.token_version || 1) + 1;
+  }
+
+  const { data, error } = await supabase
+    .from('farmers')
+    .update(updates)
+    .eq('id', req.params.id)
+    .select()
+    .single();
+  if (error) return res.status(400).json({ error: error.message });
+  await logAudit(req, isActive ? 'FARMER_ACTIVATED' : 'FARMER_SUSPENDED', 'farmer', data.id, { is_active: isActive });
+  res.json(data);
+});
+
+app.get('/api/admin/farmers/:id/ledger', requireAuth, requireRoles('master_admin', 'branch_manager', 'billing_staff', 'collection_staff'), async (req, res) => {
+  const { data, error } = await supabase
+    .from('account_ledger')
+    .select('*')
+    .eq('farmer_id', req.params.id)
+    .order('txn_date', { ascending: true })
+    .order('created_at', { ascending: true });
+  if (error) return res.status(500).json({ error: error.message });
+  res.json({ items: data || [] });
+});
+
+app.get('/api/admin/products', requireAuth, requireRoles('master_admin', 'branch_manager', 'billing_staff', 'stock_manager'), async (_req, res) => {
+  const { data, error } = await supabase
+    .from('products')
+    .select('*, suppliers:preferred_supplier_id(supplier_name)')
+    .order('name', { ascending: true });
+  if (error) return res.status(500).json({ error: error.message });
+  const items = (data || []).map((p) => ({
+    ...p,
+    preferred_supplier_name: p.suppliers?.supplier_name || '',
+    stock_status: productStockStatus(p),
+  }));
+  res.json({ items });
+});
+
+app.post('/api/admin/products', requireAuth, requireRoles('master_admin', 'branch_manager', 'stock_manager'), async (req, res) => {
+  const b = req.body || {};
+  const name = String(b.name || '').trim();
+  if (!name) return res.status(400).json({ error: 'Product name is required.' });
+  const sellingPrice = Number(b.selling_price);
+  const gstPercent = Number(b.gst_percent || 0);
+  if (!Number.isFinite(sellingPrice) || sellingPrice < 0) {
+    return res.status(400).json({ error: 'Selling price must be a non-negative number.' });
+  }
+  if (!Number.isFinite(gstPercent) || gstPercent < 0 || gstPercent > 28) {
+    return res.status(400).json({ error: 'GST percent must be between 0 and 28.' });
+  }
+  const openingStock = Math.max(0, Number(b.opening_stock ?? b.current_stock ?? 0));
+  const currentStock = Math.max(0, Number(b.current_stock ?? openingStock));
+
+  const payload = {
+    name,
+    brand: String(b.brand || '').trim(),
+    category: String(b.category || 'General').trim() || 'General',
+    pack_size: String(b.pack_size || '').trim(),
+    sku: b.sku ? String(b.sku).trim() : null,
+    barcode: b.barcode ? String(b.barcode).trim() : null,
+    hsn_code: b.hsn_code ? String(b.hsn_code).trim() : null,
+    selling_price: sellingPrice,
+    purchase_cost: b.purchase_cost !== undefined && b.purchase_cost !== null && b.purchase_cost !== '' ? Math.max(0, Number(b.purchase_cost)) : null,
+    gst_percent: gstPercent,
+    tax_inclusive: Boolean(b.tax_inclusive),
+    is_gst_exempt: Boolean(b.is_gst_exempt),
+    opening_stock: openingStock,
+    current_stock: currentStock,
+    min_stock_alert_level: Math.max(0, Number(b.min_stock_alert_level || 0)),
+    storage_location: String(b.storage_location || 'Main Store').trim() || 'Main Store',
+    image_url: b.image_url ? String(b.image_url).trim() : null,
+    is_active: true,
+  };
+
+  const { data, error } = await supabase.from('products').insert(payload).select().single();
+  if (error) {
+    if (error.code === '23505') {
+      return res.status(409).json({ error: 'A product with this SKU or barcode already exists.' });
+    }
+    return res.status(400).json({ error: error.message });
+  }
+
+  if (currentStock > 0) {
+    await supabase.from('stock_movements').insert({
+      product_id: data.id,
+      movement_type: 'opening',
+      reference_type: 'product_creation',
+      reference_number: data.sku || data.id.slice(0, 8),
+      quantity_delta: currentStock,
+      unit_cost: data.purchase_cost,
+      balance_after: currentStock,
+      to_location: data.storage_location,
+      reason: 'Initial opening stock',
+      authorized_by: req.user.staff_id || null,
+    });
+  }
+
+  await logAudit(req, 'PRODUCT_CREATED', 'product', data.id, { name: data.name, selling_price: data.selling_price, current_stock: currentStock });
+  res.status(201).json({ ...data, stock_status: productStockStatus(data) });
+});
+
+app.get('/api/admin/field-visits', requireAuth, requireRoles('master_admin', 'branch_manager', 'field_officer', 'billing_staff'), async (req, res) => {
+  let query = supabase
+    .from('field_visit_requests')
+    .select('*, field_visit_reports(*), staff_users:assigned_officer_id(full_name)')
+    .order('created_at', { ascending: false });
+  if (req.user.role === 'field_officer' && req.user.staff_id) {
+    query = query.or(`assigned_officer_id.eq.${req.user.staff_id},assigned_officer_id.is.null`);
+  }
+  const { data, error } = await query;
+  if (error) return res.status(500).json({ error: error.message });
+  const items = (data || []).map((v) => ({
+    ...v,
+    assigned_officer_name: v.staff_users?.full_name || null,
+  }));
+  res.json({ items });
+});
+
+app.patch('/api/admin/field-visits/:id', requireAuth, requireRoles('master_admin', 'branch_manager', 'field_officer'), async (req, res) => {
+  const b = req.body || {};
+  const allowedStatuses = ['requested', 'approved', 'assigned', 'visit_scheduled', 'completed', 'cancelled'];
+  const { data: existing } = await supabase
+    .from('field_visit_requests')
+    .select('*')
+    .eq('id', req.params.id)
+    .maybeSingle();
+  if (!existing) return res.status(404).json({ error: 'Field visit request not found.' });
+
+  const updates = { updated_at: new Date().toISOString() };
+  if (typeof b.status === 'string' && allowedStatuses.includes(b.status)) {
+    updates.status = b.status;
+  }
+  if (b.assigned_officer_id !== undefined) {
+    updates.assigned_officer_id = b.assigned_officer_id || null;
+  }
+  if (b.scheduled_visit_date !== undefined) {
+    updates.scheduled_visit_date = b.scheduled_visit_date || null;
+  }
+
+  const { data: updated, error } = await supabase
+    .from('field_visit_requests')
+    .update(updates)
+    .eq('id', req.params.id)
+    .select()
+    .single();
+  if (error) return res.status(400).json({ error: error.message });
+
+  if (typeof b.visit_notes === 'string' && b.visit_notes.trim()) {
+    await supabase.from('field_visit_reports').insert({
+      visit_request_id: updated.id,
+      officer_id: req.user.staff_id || updated.assigned_officer_id || null,
+      visit_notes: b.visit_notes.trim(),
+      recommended_products: String(b.recommended_products || '').trim(),
+      follow_up_instructions: String(b.follow_up_instructions || '').trim(),
+    });
+  }
+
+  const { data: refreshed } = await supabase
+    .from('field_visit_requests')
+    .select('*, field_visit_reports(*), staff_users:assigned_officer_id(full_name)')
+    .eq('id', updated.id)
+    .single();
+
+  if (updates.status && updates.status !== existing.status && updated.farmer_id) {
+    const statusMap = {
+      approved: 'field_visit_approved',
+      assigned: 'field_visit_approved',
+      scheduled: 'field_visit_scheduled',
+      completed: 'field_visit_completed',
+      report_submitted: 'field_visit_completed',
+    };
+    const evType = statusMap[updates.status] || null;
+    if (evType) {
+      const { data: fRow } = await supabase.from('farmers').select('full_name').eq('id', updated.farmer_id).maybeSingle();
+      void dispatchEventNotification({
+        farmerId: updated.farmer_id,
+        farmerName: fRow?.full_name || 'Farmer',
+        eventType: evType,
+        details: {
+          visitId: updated.id,
+          requestCode: updated.request_code || '',
+          scheduledDate: updated.scheduled_visit_date || '',
+          officerName: refreshed?.staff_users?.full_name || '',
+        },
+        dedupKey: `visit_${updated.id}_${updates.status}_${updated.scheduled_visit_date || 'na'}`,
+      });
+    } else {
+      await supabase.from('notifications').insert({
+        farmer_id: updated.farmer_id,
+        title: `Field Visit ${updates.status.replace(/_/g, ' ')}`,
+        message: `Your field visit request (${updated.request_code}) status is now ${updates.status.replace(/_/g, ' ')}.`,
+        category: 'field_visit',
+        event_type: 'field_visit_update',
+        target_type: 'field_visit',
+        target_id: String(updated.id),
+        action_label: 'View Visit',
+      });
+    }
+  }
+
+  await logAudit(req, 'FIELD_VISIT_UPDATED', 'field_visit_request', updated.id, { status: updated.status, assigned_officer_id: updated.assigned_officer_id });
+  res.json({
+    ...(refreshed || updated),
+    assigned_officer_name: refreshed?.staff_users?.full_name || null,
+  });
+});
+
+app.get('/api/admin/staff', requireAuth, requireRoles('master_admin', 'branch_manager'), async (req, res) => {
+  let q = supabase
+    .from('staff_users')
+    .select('id, full_name, email, mobile_number, role, is_active, monthly_collection_target, branch_id, permissions, last_login_at, suspended_reason, password_reset_at, must_change_password, created_at')
+    .order('created_at', { ascending: false });
+  if (req.user.role !== 'master_admin' && req.user.branch_id) {
+    q = q.eq('branch_id', req.user.branch_id);
+  }
+  const { data, error } = await q;
+  if (error) return res.status(500).json({ error: error.message });
+  res.json({ items: data || [] });
+});
+
+app.post('/api/admin/staff', requireAuth, requireRoles('master_admin'), async (req, res) => {
+  const b = req.body || {};
+  const email = String(b.email || '').trim().toLowerCase();
+  const password = String(b.password || '');
+  const role = String(b.role || 'field_officer').toLowerCase();
+  if (!String(b.full_name || '').trim() || !email || !email.includes('@')) {
+    return res.status(400).json({ error: 'Valid name and email are required.' });
+  }
+  if (!ALL_STAFF_ROLES.includes(role)) {
+    return res.status(400).json({ error: 'Invalid staff role.' });
+  }
+  if (password.length < 8) {
+    return res.status(400).json({ error: 'Staff password must be at least 8 characters.' });
+  }
+
+  const { data, error } = await supabase
+    .from('staff_users')
+    .insert({
+      full_name: String(b.full_name).trim(),
+      email,
+      mobile_number: String(b.mobile_number || '').replace(/\D/g, '').slice(0, 10) || null,
+      role,
+      password_hash: hashPassword(password),
+      branch_id: b.branch_id || null,
+      is_active: true,
+      must_change_password: true,
+      token_version: 1,
+    })
+    .select('id, full_name, email, mobile_number, role, is_active, monthly_collection_target, branch_id, last_login_at, suspended_reason, must_change_password, created_at')
+    .single();
+  if (error) {
+    if (error.code === '23505') {
+      return res.status(409).json({ error: 'A staff account with this email already exists.' });
+    }
+    return res.status(400).json({ error: error.message });
+  }
+  await logAudit(req, 'STAFF_CREATED', 'staff', data.id, { role: data.role });
+  res.status(201).json(data);
+});
+
 // ─── Admin / Staff Atomic Billing Endpoint ───────────────────────────────────
 app.post('/api/admin/bills', requireAuth, requireRoles('master_admin', 'billing_staff'), async (req, res) => {
   const { data: farmer } = await supabase.from('farmers').select('*').eq('id', req.body.farmer_id).single();
@@ -1108,6 +1580,28 @@ app.post('/api/admin/bills', requireAuth, requireRoles('master_admin', 'billing_
     p_allow_negative: allowNegative,
   });
   if (error) return res.status(400).json({ error: error.message });
+
+  // Trigger real purchase & bill generated push notifications strictly AFTER DB RPC succeeds
+  if (data?.bill_id && !data?.duplicate) {
+    const prevBal = Number(farmer.outstanding_balance || 0);
+    const addedDue = Math.max(0, Number(data.total_amount ?? billTotal) - Number(data.amount_paid ?? amountPaid));
+    void dispatchBillCreatedNotifications({
+      farmerId: farmer.id,
+      farmerName: farmer.full_name,
+      billId: data.bill_id,
+      billNumber: data.bill_number || '',
+      billTotal: Number(data.total_amount ?? billTotal),
+      paidAmount: Number(data.amount_paid ?? amountPaid),
+      balanceDue: Number(data.balance_due ?? addedDue),
+      previousBalance: prevBal,
+      newOutstanding: prevBal + addedDue,
+      items,
+      billDate: data.bill_date || new Date().toISOString(),
+    });
+    void syncBillReminderSchedules(data.bill_id);
+    void autoSendWhatsAppBill(data.bill_id, req.user.staff_id || null);
+  }
+
   res.status(201).json(data);
 });
 
@@ -1126,6 +1620,25 @@ app.post('/api/admin/bills/:id/cancel', requireAuth, requireRoles('master_admin'
     p_staff_id: req.user.staff_id,
     p_reason: reason,
   }).catch(() => {});
+
+  // Notify farmer of authorized bill cancellation/correction
+  const { data: cancelledBill } = await supabase.from('bills').select('id, bill_number, farmer_id, total_amount, farmers(full_name)').eq('id', req.params.id).maybeSingle();
+  if (cancelledBill?.farmer_id) {
+    void dispatchEventNotification({
+      farmerId: cancelledBill.farmer_id,
+      farmerName: cancelledBill.farmers?.full_name || 'Farmer',
+      eventType: 'bill_corrected',
+      details: {
+        billId: cancelledBill.id,
+        billNumber: cancelledBill.bill_number || '',
+        adjustmentAmount: Number(cancelledBill.total_amount || 0),
+        reason: `This bill was cancelled. Reason: ${reason}`,
+      },
+      dedupKey: `bill_cancel_${cancelledBill.id}`,
+    });
+    void syncBillReminderSchedules(cancelledBill.id);
+  }
+
   res.json(data);
 });
 
@@ -1285,14 +1798,114 @@ app.patch('/api/admin/farmers/:id/whatsapp-consent', requireAuth, requireRoles('
   res.json(data);
 });
 
-app.get('/api/admin/whatsapp/messages', requireAuth, requireRoles('master_admin', 'billing_staff'), async (req, res) => {
+app.get('/api/admin/whatsapp/messages', requireAuth, requireRoles('master_admin', 'branch_manager', 'billing_staff', 'collection_staff'), async (req, res) => {
+  const msgType = String(req.query.type || '').trim();
+  const status = String(req.query.status || '').trim();
+  const farmerId = String(req.query.farmer_id || '').trim();
+  const q = String(req.query.q || '').trim().toLowerCase();
+  const limit = Math.min(200, Math.max(10, Number(req.query.limit || 120)));
+
+  let query = supabase
+    .from('whatsapp_message_logs')
+    .select('*, farmers(full_name, farmer_code, mobile_number, village)')
+    .order('sent_at', { ascending: false })
+    .limit(limit);
+  if (msgType && msgType !== 'all') query = query.eq('message_type', msgType);
+  if (status && status !== 'all') query = query.eq('status', status);
+  if (farmerId) query = query.eq('farmer_id', farmerId);
+
+  const { data, error } = await query;
+  if (error) return res.status(500).json({ error: error.message });
+  let items = (data || []).map((row) => ({
+    ...row,
+    farmer_name: row.farmers?.full_name || '',
+    farmer_code: row.farmers?.farmer_code || '',
+  }));
+  if (q) {
+    items = items.filter((r) =>
+      [r.farmer_name, r.farmer_code, r.recipient_mobile, r.message_body, r.template_name, r.provider_message_id]
+        .some((v) => String(v || '').toLowerCase().includes(q)),
+    );
+  }
+  res.json({ items });
+});
+
+app.get('/api/admin/whatsapp/overview', requireAuth, requireRoles('master_admin', 'branch_manager', 'billing_staff', 'collection_staff'), async (_req, res) => {
+  try {
+    const [{ data: logs }, { data: templates, error: tplErr }] = await Promise.all([
+      supabase.from('whatsapp_message_logs').select('message_type, status, sent_at').order('sent_at', { ascending: false }).limit(1000),
+      supabase.from('whatsapp_templates').select('template_key, approval_status, is_enabled'),
+    ]);
+    const rows = logs || [];
+    const byType = { bill: 0, payment: 0, statement: 0, reminder: 0, custom: 0, bulk: 0 };
+    const byStatus = { sent: 0, delivered: 0, read: 0, failed: 0, skipped: 0, queued: 0 };
+    for (const r of rows) {
+      if (byType[r.message_type] !== undefined) byType[r.message_type] += 1;
+      const st = String(r.status || '');
+      if (st.startsWith('skipped_')) byStatus.skipped += 1;
+      else if (byStatus[st] !== undefined) byStatus[st] += 1;
+    }
+    const tplRows = (!tplErr && Array.isArray(templates)) ? templates : WA_DEFAULT_TEMPLATES;
+    res.json({
+      provider: getWhatsAppProviderStatus(),
+      total_messages: rows.length,
+      by_type: byType,
+      by_status: byStatus,
+      templates_total: tplRows.length,
+      templates_approved: tplRows.filter((t) => t.approval_status === 'approved' && t.is_enabled).length,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err?.message || 'Failed to load WhatsApp overview.' });
+  }
+});
+
+app.get('/api/admin/whatsapp/templates', requireAuth, requireRoles('master_admin', 'branch_manager', 'billing_staff'), async (_req, res) => {
+  const { data, error } = await supabase.from('whatsapp_templates').select('*').order('template_key', { ascending: true });
+  if (error) {
+    return res.json({ items: WA_DEFAULT_TEMPLATES, migration_pending: true });
+  }
+  res.json({ items: data?.length ? data : WA_DEFAULT_TEMPLATES, migration_pending: false });
+});
+
+app.put('/api/admin/whatsapp/templates/:templateKey', requireAuth, requireRoles('master_admin'), async (req, res) => {
+  const key = String(req.params.templateKey || '').trim();
+  const allowedKeys = WA_DEFAULT_TEMPLATES.map((t) => t.template_key);
+  if (!allowedKeys.includes(key)) return res.status(400).json({ error: 'Invalid template key.' });
+  const b = req.body || {};
+  const metaName = String(b.meta_template_name || '').trim().replace(/[^a-z0-9_]/gi, '_').slice(0, 80);
+  if (!metaName) return res.status(400).json({ error: 'Meta template name is required.' });
+  const lang = b.language_code === 'ta' ? 'ta' : 'en';
+  const status = ['draft', 'pending', 'approved', 'rejected'].includes(b.approval_status) ? b.approval_status : 'pending';
+  const headerType = b.header_type === 'document' ? 'document' : 'none';
+  const category = ['utility', 'marketing', 'authentication'].includes(b.category) ? b.category : 'utility';
+
+  const update = {
+    meta_template_name: metaName,
+    language_code: lang,
+    approval_status: status,
+    header_type: headerType,
+    category,
+    is_enabled: b.is_enabled !== false,
+    updated_by: req.user.staff_id || null,
+    updated_at: new Date().toISOString(),
+  };
+  if (b.body_preview) update.body_preview = String(b.body_preview).trim().slice(0, 1000);
+
+  const { data, error } = await supabase.from('whatsapp_templates').update(update).eq('template_key', key).select().single();
+  if (error) return res.status(400).json({ error: error.message });
+  await logAudit(req.user.role, req.user.staff_id, 'WA_TEMPLATE_UPDATED', 'whatsapp_templates', key, update);
+  res.json({ template: data });
+});
+
+app.get('/api/admin/whatsapp/farmers/:id/history', requireAuth, requireRoles('master_admin', 'branch_manager', 'billing_staff', 'collection_staff'), async (req, res) => {
   const { data, error } = await supabase
     .from('whatsapp_message_logs')
     .select('*, farmers(full_name, farmer_code)')
+    .eq('farmer_id', req.params.id)
     .order('sent_at', { ascending: false })
     .limit(100);
   if (error) return res.status(500).json({ error: error.message });
-  res.json({ items: (data || []).map((row) => ({ ...row, farmer_name: row.farmers?.full_name || '', farmer_code: row.farmers?.farmer_code || '' })) });
+  res.json({ items: (data || []).map((r) => ({ ...r, farmer_name: r.farmers?.full_name || '', farmer_code: r.farmers?.farmer_code || '' })) });
 });
 
 app.get('/api/admin/whatsapp/reminder-settings', requireAuth, requireRoles('master_admin', 'billing_staff'), async (req, res) => {
@@ -1317,187 +1930,336 @@ app.put('/api/admin/whatsapp/reminder-settings', requireAuth, requireRoles('mast
   res.json(data);
 });
 
-app.post('/api/admin/whatsapp/send-bill', requireAuth, requireRoles('master_admin', 'billing_staff'), async (req, res) => {
-  const { data: bill } = await supabase.from('bills').select('*').eq('id', req.body?.bill_id).single();
-  if (!bill) return res.status(404).json({ error: 'Bill not found' });
-  const { data: farmer } = await supabase.from('farmers').select('*').eq('id', bill.farmer_id).single();
-  if (!farmer) return res.status(404).json({ error: 'Farmer not found' });
-
-  const body = formatBillMessage(farmer, bill);
-  if (!farmer.whatsapp_consent) {
-    const { data: skipped } = await supabase.from('whatsapp_message_logs').insert({
-      farmer_id: farmer.id, bill_id: bill.id, message_type: 'bill', recipient_mobile: farmer.mobile_number,
-      message_body: body, status: 'skipped_opt_out', error_message: 'Farmer has opted out of WhatsApp messages.',
-      sent_by: req.user.staff_id,
-    }).select().single();
-    return res.status(409).json({ error: 'Farmer opted out of WhatsApp communication', log: skipped });
-  }
-
-  let status = 'sent';
-  let providerId = null;
-  let errorMsg = null;
-  try {
-    providerId = await dispatchWhatsAppMessage({
-      mobile: farmer.mobile_number,
-      templateName: process.env.WHATSAPP_BILL_TEMPLATE || 'skas_bill_notification',
-      bodyText: body,
-      parameters: [farmer.full_name, bill.bill_number, String(bill.bill_date).slice(0, 10), bill.total_amount, bill.amount_paid, farmer.outstanding_balance],
-    });
-  } catch (err) {
-    status = 'failed';
-    errorMsg = err.message;
-  }
-
-  const { data: log } = await supabase.from('whatsapp_message_logs').insert({
-    farmer_id: farmer.id, bill_id: bill.id, message_type: 'bill',
-    template_name: process.env.WHATSAPP_BILL_TEMPLATE || 'skas_bill_notification',
-    recipient_mobile: farmer.mobile_number, message_body: body, pdf_attached: Boolean(req.body?.attach_pdf),
-    provider_message_id: providerId, status, error_message: errorMsg, sent_by: req.user.staff_id,
-  }).select().single();
-
-  await logAudit(req.user.role, req.user.staff_id, 'WHATSAPP_SEND_BILL', 'bill', bill.id, { status, providerId });
-  res.status(status === 'sent' ? 200 : 502).json({ ...log, farmer_name: farmer.full_name, farmer_code: farmer.farmer_code });
+app.post('/api/admin/whatsapp/send-bill', requireAuth, requireRoles('master_admin', 'billing_staff', 'branch_manager'), async (req, res) => {
+  const billId = String(req.body?.bill_id || '').trim();
+  if (!billId) return res.status(400).json({ error: 'bill_id is required.' });
+  const result = await sendWhatsAppBillById({
+    billId,
+    staffId: req.user.staff_id || null,
+    attachPdf: req.body?.attach_pdf !== false,
+    allowDuplicate: Boolean(req.body?.force),
+  });
+  if (result.notFound) return res.status(404).json({ error: result.error });
+  await logAudit(req.user.role, req.user.staff_id, 'WHATSAPP_SEND_BILL', 'bill', billId, { status: result.log?.status, providerId: result.log?.provider_message_id });
+  const httpCode = result.log?.status === 'sent' ? 200 : (result.log?.status === 'skipped_opt_out' || result.log?.status === 'skipped_duplicate' ? 409 : 502);
+  res.status(httpCode).json(result.log || { error: result.error });
 });
 
-app.post('/api/admin/whatsapp/send-statement', requireAuth, requireRoles('master_admin', 'billing_staff'), async (req, res) => {
-  const { data: farmer } = await supabase.from('farmers').select('*').eq('id', req.body?.farmer_id).single();
-  if (!farmer) return res.status(404).json({ error: 'Farmer not found' });
-  const period = String(req.body?.period_label || 'All Transactions');
-  const body = `SRI KUMARAN AGRO SERVICE\nDear ${farmer.full_name} (${farmer.farmer_code}),\nYour Account Statement (${period}) is ready.\nOpening Balance: ₹${Number(farmer.opening_balance).toFixed(2)}\nTotal Purchase: ₹${Number(farmer.total_purchase).toFixed(2)}\nTotal Paid: ₹${Number(farmer.total_paid).toFixed(2)}\nClosing Outstanding: ₹${Number(farmer.outstanding_balance).toFixed(2)}`;
-
-  if (!farmer.whatsapp_consent) {
-    return res.status(409).json({ error: 'Farmer opted out of WhatsApp communication' });
-  }
-
-  let status = 'sent';
-  let providerId = null;
-  let errorMsg = null;
-  try {
-    providerId = await dispatchWhatsAppMessage({
-      mobile: farmer.mobile_number,
-      templateName: process.env.WHATSAPP_STATEMENT_TEMPLATE || 'skas_account_statement',
-      bodyText: body,
-      parameters: [farmer.full_name, period, farmer.outstanding_balance],
-    });
-  } catch (err) {
-    status = 'failed';
-    errorMsg = err.message;
-  }
-
-  const { data: log } = await supabase.from('whatsapp_message_logs').insert({
-    farmer_id: farmer.id, message_type: 'statement',
-    template_name: process.env.WHATSAPP_STATEMENT_TEMPLATE || 'skas_account_statement',
-    recipient_mobile: farmer.mobile_number, message_body: body, pdf_attached: true,
-    provider_message_id: providerId, status, error_message: errorMsg, sent_by: req.user.staff_id,
-  }).select().single();
-
-  await logAudit(req.user.role, req.user.staff_id, 'WHATSAPP_SEND_STATEMENT', 'farmer', farmer.id, { status, period });
-  res.status(status === 'sent' ? 200 : 502).json({ ...log, farmer_name: farmer.full_name, farmer_code: farmer.farmer_code });
+app.post('/api/admin/whatsapp/send-payment', requireAuth, requireRoles('master_admin', 'billing_staff', 'collection_staff', 'branch_manager'), async (req, res) => {
+  const paymentId = String(req.body?.payment_id || '').trim();
+  if (!paymentId) return res.status(400).json({ error: 'payment_id is required.' });
+  const result = await sendWhatsAppPaymentReceiptById({
+    paymentId,
+    allocationText: String(req.body?.allocation_text || 'Account Ledger (FIFO)'),
+    staffId: req.user.staff_id || null,
+    allowDuplicate: Boolean(req.body?.force),
+  });
+  if (result.notFound) return res.status(404).json({ error: result.error });
+  await logAudit(req.user.role, req.user.staff_id, 'WHATSAPP_SEND_PAYMENT', 'payment', paymentId, { status: result.log?.status });
+  const httpCode = result.log?.status === 'sent' ? 200 : (result.log?.status === 'skipped_opt_out' ? 409 : 502);
+  res.status(httpCode).json(result.log || { error: result.error });
 });
 
-app.post('/api/admin/whatsapp/send-reminder', requireAuth, requireRoles('master_admin', 'billing_staff'), async (req, res) => {
-  const { data: farmer } = await supabase.from('farmers').select('*').eq('id', req.body?.farmer_id).single();
-  if (!farmer) return res.status(404).json({ error: 'Farmer not found' });
-  if (Number(farmer.outstanding_balance) <= 0) {
+app.post('/api/admin/whatsapp/send-statement', requireAuth, requireRoles('master_admin', 'billing_staff', 'branch_manager'), async (req, res) => {
+  const farmerId = String(req.body?.farmer_id || '').trim();
+  const statementType = ['daily', 'monthly', 'date_range', 'bill_wise', 'payment_history'].includes(req.body?.statement_type)
+    ? req.body.statement_type
+    : 'monthly';
+  const fromDate = req.body?.from_date ? String(req.body.from_date).slice(0, 10) : null;
+  const toDate = req.body?.to_date ? String(req.body.to_date).slice(0, 10) : null;
+  const periodLabel = String(req.body?.period_label || (fromDate && toDate ? `${fromDate} to ${toDate}` : statementType.replace('_', ' '))).trim();
+
+  const { data: farmer } = await supabase.from('farmers').select('*').eq('id', farmerId).maybeSingle();
+  if (!farmer) return res.status(404).json({ error: 'Farmer not found.' });
+
+  const built = await buildFarmerStatementData({ farmer, statementType, fromDate, toDate, periodLabel });
+  const payload = buildWhatsAppStatementPayload({
+    farmer,
+    statementType,
+    periodLabel: built.periodLabel,
+    openingBalance: built.summary.opening_balance,
+    totalPurchases: built.summary.total_purchases,
+    totalPaid: built.summary.total_paid,
+    closingBalance: built.summary.closing_balance,
+    shopName: built.shop?.business_name || 'Sri Kumaran Agro Service',
+  });
+  const pdfBuffer = buildStatementPdfBuffer({
+    farmer,
+    statementType,
+    periodLabel: built.periodLabel,
+    fromDate: built.fromDate,
+    toDate: built.toDate,
+    rows: built.rows,
+    summary: built.summary,
+    shop: built.shop,
+  });
+
+  const signedToken = jwtSecret ? createPdfAccessToken(jwtSecret, { type: 'statement', farmer_id: farmer.id, st: statementType, from: built.fromDate, to: built.toDate }, 86_400) : null;
+  const log = await sendTrackedWhatsAppMessage({
+    farmer,
+    messageType: 'statement',
+    templateKey: payload.templateKey,
+    fallbackTemplateName: process.env.WHATSAPP_STATEMENT_TEMPLATE || 'skas_account_statement',
+    bodyText: payload.bodyText,
+    bodyParameters: payload.parameters,
+    pdfBuffer,
+    pdfFilename: payload.filename,
+    signedPdfToken: signedToken,
+    statementType,
+    statementFrom: built.fromDate || null,
+    statementTo: built.toDate || null,
+    sentBy: req.user.staff_id || null,
+    metadata: { period_label: built.periodLabel, statement_type: statementType, row_count: built.rows.length },
+  });
+
+  await logAudit(req.user.role, req.user.staff_id, 'WHATSAPP_SEND_STATEMENT', 'farmer', farmer.id, { status: log?.status, statementType, periodLabel: built.periodLabel });
+  res.status(log?.status === 'sent' ? 200 : (log?.status === 'skipped_opt_out' ? 409 : 502)).json(log);
+});
+
+app.post('/api/admin/whatsapp/send-reminder', requireAuth, requireRoles('master_admin', 'billing_staff', 'branch_manager'), async (req, res) => {
+  const { data: farmer } = await supabase.from('farmers').select('*').eq('id', req.body?.farmer_id).maybeSingle();
+  if (!farmer) return res.status(404).json({ error: 'Farmer not found.' });
+  if (Number(farmer.outstanding_balance) <= 0.01) {
     return res.status(400).json({ error: 'Account is settled. Payment reminder is not sent for ₹0 balance.' });
   }
-  if (!farmer.whatsapp_consent) {
-    return res.status(409).json({ error: 'Farmer opted out of WhatsApp reminders' });
-  }
-  const { data: settings } = await supabase.from('payment_reminder_settings').select('*').eq('id', 1).single();
-  if (settings && Number(farmer.outstanding_balance) < Number(settings.min_outstanding_amount)) {
-    return res.status(400).json({ error: `Balance is below configured minimum reminder amount (₹${settings.min_outstanding_amount}).` });
-  }
-
-  const periodKey = new Date().toISOString().slice(0, 10);
-  const { data: duplicate } = await supabase
-    .from('whatsapp_message_logs')
-    .select('id')
-    .eq('farmer_id', farmer.id)
-    .eq('message_type', 'reminder')
-    .eq('reminder_period_key', periodKey)
-    .neq('status', 'failed')
-    .maybeSingle();
-  if (duplicate) {
-    return res.status(409).json({ error: 'A reminder was already sent to this farmer today.' });
-  }
-
-  const body = formatReminderMessage(farmer, settings?.message_template);
-  let status = 'sent';
-  let providerId = null;
-  let errorMsg = null;
-  try {
-    providerId = await dispatchWhatsAppMessage({
-      mobile: farmer.mobile_number,
-      templateName: settings?.template_name || process.env.WHATSAPP_REMINDER_TEMPLATE || 'skas_payment_reminder',
-      bodyText: body,
-      parameters: [farmer.full_name, farmer.outstanding_balance],
-    });
-  } catch (err) {
-    status = 'failed';
-    errorMsg = err.message;
-  }
-
-  const { data: log } = await supabase.from('whatsapp_message_logs').insert({
-    farmer_id: farmer.id, message_type: 'reminder',
-    template_name: settings?.template_name || 'skas_payment_reminder',
-    recipient_mobile: farmer.mobile_number, message_body: body,
-    provider_message_id: providerId, status, error_message: errorMsg,
-    reminder_period_key: periodKey, sent_by: req.user.staff_id,
-  }).select().single();
-
-  await logAudit(req.user.role, req.user.staff_id, 'WHATSAPP_SEND_REMINDER', 'farmer', farmer.id, { status, periodKey });
-  res.status(status === 'sent' ? 200 : 502).json({ ...log, farmer_name: farmer.full_name, farmer_code: farmer.farmer_code });
+  const stageKey = String(req.body?.stage_key || 'upcoming');
+  const periodKey = `${new Date().toISOString().slice(0, 10)}_${stageKey}`;
+  const payload = buildWhatsAppReminderPayload({
+    farmer,
+    billNumber: String(req.body?.bill_number || ''),
+    dueAmount: Number(farmer.outstanding_balance || 0),
+    dueDate: String(farmer.payment_due_date || new Date().toISOString().slice(0, 10)),
+    stageKey,
+  });
+  const log = await sendTrackedWhatsAppMessage({
+    farmer,
+    messageType: 'reminder',
+    templateKey: payload.templateKey,
+    fallbackTemplateName: process.env.WHATSAPP_REMINDER_TEMPLATE || 'skas_payment_reminder',
+    bodyText: payload.bodyText,
+    bodyParameters: payload.parameters,
+    dedupKey: `wa_manual_rem_${farmer.id}_${periodKey}`,
+    reminderPeriodKey: periodKey,
+    deliveryStage: stageKey,
+    enforceQuietHours: false,
+    sentBy: req.user.staff_id || null,
+  });
+  await logAudit(req.user.role, req.user.staff_id, 'WHATSAPP_SEND_REMINDER', 'farmer', farmer.id, { status: log?.status, stageKey });
+  res.status(log?.status === 'sent' ? 200 : (log?.status?.startsWith('skipped_') ? 409 : 502)).json(log);
 });
 
-app.post('/api/admin/whatsapp/retry/:id', requireAuth, requireRoles('master_admin', 'billing_staff'), async (req, res) => {
-  const { data: existing } = await supabase.from('whatsapp_message_logs').select('*').eq('id', req.params.id).single();
-  if (!existing) return res.status(404).json({ error: 'Message log not found' });
-
-  let status = 'sent';
-  let providerId = null;
-  let errorMsg = null;
-  try {
-    providerId = await dispatchWhatsAppMessage({
-      mobile: existing.recipient_mobile,
-      templateName: existing.template_name || undefined,
-      bodyText: existing.message_body,
-    });
-  } catch (err) {
-    status = 'failed';
-    errorMsg = err.message;
+app.post('/api/admin/whatsapp/send-manual', requireAuth, requireRoles('master_admin', 'billing_staff', 'branch_manager'), async (req, res) => {
+  const farmerId = String(req.body?.farmer_id || '').trim();
+  const message = String(req.body?.message || '').trim();
+  const templateKey = String(req.body?.template_key || 'manual_custom').trim();
+  if (!farmerId || message.length < 3) {
+    return res.status(400).json({ error: 'Select a farmer and enter a message (at least 3 characters).' });
   }
+  const { data: farmer } = await supabase.from('farmers').select('*').eq('id', farmerId).maybeSingle();
+  if (!farmer) return res.status(404).json({ error: 'Farmer not found.' });
 
-  const { data: updated } = await supabase.from('whatsapp_message_logs').update({
-    status, provider_message_id: providerId, error_message: errorMsg,
-    retry_count: Number(existing.retry_count || 0) + 1, updated_at: new Date().toISOString(),
-  }).eq('id', existing.id).select().single();
-
-  await logAudit(req.user.role, req.user.staff_id, 'WHATSAPP_RETRY', 'whatsapp_message_logs', existing.id, { status });
-  res.status(status === 'sent' ? 200 : 502).json(updated);
+  const bodyText = `Dear ${farmer.full_name}, ${message} — Sri Kumaran Agro Service.`;
+  const log = await sendTrackedWhatsAppMessage({
+    farmer,
+    messageType: 'custom',
+    templateKey,
+    fallbackTemplateName: 'skas_farmer_update',
+    bodyText,
+    bodyParameters: [farmer.full_name, message.slice(0, 900)],
+    sentBy: req.user.staff_id || null,
+  });
+  await logAudit(req.user.role, req.user.staff_id, 'WHATSAPP_SEND_MANUAL', 'farmer', farmer.id, { status: log?.status, templateKey });
+  res.status(log?.status === 'sent' ? 200 : (log?.status?.startsWith('skipped_') ? 409 : 502)).json(log);
 });
 
-// Official Meta WhatsApp Delivery Status Webhook
+app.post('/api/admin/whatsapp/send-bulk', requireAuth, requireRoles('master_admin', 'branch_manager'), async (req, res) => {
+  const group = String(req.body?.group || 'all_opted_in').trim();
+  const groupValue = String(req.body?.group_value || '').trim().toLowerCase();
+  const message = String(req.body?.message || '').trim();
+  const templateKey = String(req.body?.template_key || 'bulk_notice').trim();
+  const farmerIds = Array.isArray(req.body?.farmer_ids) ? req.body.farmer_ids.map(String) : [];
+
+  if (message.length < 5) return res.status(400).json({ error: 'Enter a message (at least 5 characters) for bulk delivery.' });
+
+  const { data: allFarmers } = await supabase.from('farmers').select('*').eq('is_active', true).order('full_name', { ascending: true });
+  const targets = (allFarmers || []).filter((f) => {
+    if (group === 'selected') return farmerIds.includes(f.id);
+    if (group === 'pending_credit') return Number(f.outstanding_balance || 0) > 0.01;
+    if (group === 'overdue') {
+      if (Number(f.outstanding_balance || 0) <= 0.01) return false;
+      if (!f.payment_due_date) return false;
+      return computeDaysFromDue(String(f.payment_due_date).slice(0, 10), getIstDateParts().dateIso) > 0;
+    }
+    if (group === 'village') return groupValue && String(f.village || '').toLowerCase().includes(groupValue);
+    if (group === 'district') return groupValue && String(f.district || '').toLowerCase().includes(groupValue);
+    return f.whatsapp_consent === true; // all_opted_in
+  });
+
+  if (!targets.length) return res.status(400).json({ error: 'No matching farmers found for the selected group.' });
+  const capped = targets.slice(0, 100);
+  const campaignTag = `bulk_${Date.now()}`;
+  let sentCount = 0;
+  let failedCount = 0;
+  let skippedCount = 0;
+
+  for (const farmer of capped) {
+    const bodyText = `Dear ${farmer.full_name}, ${message} — Sri Kumaran Agro Service.`;
+    const log = await sendTrackedWhatsAppMessage({
+      farmer,
+      messageType: 'bulk',
+      templateKey,
+      fallbackTemplateName: 'skas_bulk_announcement',
+      bodyText,
+      bodyParameters: [farmer.full_name, message.slice(0, 900)],
+      dedupKey: `${campaignTag}_${farmer.id}`,
+      campaignGroup: group,
+      sentBy: req.user.staff_id || null,
+    });
+    if (log?.status === 'sent') sentCount += 1;
+    else if (log?.status === 'failed') failedCount += 1;
+    else skippedCount += 1;
+  }
+
+  await logAudit(req.user.role, req.user.staff_id, 'WHATSAPP_SEND_BULK', 'whatsapp_message_logs', null, { group, total: capped.length, sentCount, failedCount, skippedCount });
+  res.json({ group, target_count: capped.length, sent_count: sentCount, failed_count: failedCount, skipped_count: skippedCount });
+});
+
+app.post('/api/admin/whatsapp/retry/:id', requireAuth, requireRoles('master_admin', 'billing_staff', 'branch_manager'), async (req, res) => {
+  const { data: existing } = await supabase.from('whatsapp_message_logs').select('*').eq('id', req.params.id).maybeSingle();
+  if (!existing) return res.status(404).json({ error: 'Message log not found.' });
+
+  const updated = await retryWhatsAppLogRow(existing, req.user.staff_id || null);
+  await logAudit(req.user.role, req.user.staff_id, 'WHATSAPP_RETRY', 'whatsapp_message_logs', existing.id, { status: updated?.status });
+  res.status(updated?.status === 'sent' ? 200 : 502).json(updated);
+});
+
+// Public short-lived signed PDF retrieval for Meta Cloud API document headers
+app.get('/api/whatsapp/documents/:token', async (req, res) => {
+  try {
+    const claims = verifyPdfAccessToken(jwtSecret, req.params.token);
+    if (!claims) return res.status(403).send('Invalid or expired document link.');
+    const { data: shop } = await supabase.from('business_settings').select('business_name, address, phone').eq('id', 1).maybeSingle();
+
+    if (claims.type === 'bill' && claims.id) {
+      const { data: bill } = await supabase.from('bills').select('*, bill_items(*)').eq('id', claims.id).maybeSingle();
+      if (!bill) return res.status(404).send('Bill not found.');
+      const { data: farmer } = await supabase.from('farmers').select('*').eq('id', bill.farmer_id).maybeSingle();
+      const buf = buildBillPdfBuffer(farmer || {}, bill, bill.bill_items || [], shop || {});
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Disposition', `inline; filename="SKAS_Bill_${String(bill.bill_number || 'invoice').replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf"`);
+      return res.send(buf);
+    }
+
+    if (claims.type === 'payment' && claims.id) {
+      const { data: payment } = await supabase.from('payments').select('*').eq('id', claims.id).maybeSingle();
+      if (!payment) return res.status(404).send('Receipt not found.');
+      const { data: farmer } = await supabase.from('farmers').select('*').eq('id', payment.farmer_id).maybeSingle();
+      const buf = buildPaymentReceiptPdfBuffer(farmer || {}, payment, String(claims.alloc || 'Account Ledger (FIFO)'), Number(farmer?.outstanding_balance ?? payment.balance_after ?? 0), shop || {});
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Disposition', `inline; filename="SKAS_Receipt_${String(payment.receipt_number || 'receipt').replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf"`);
+      return res.send(buf);
+    }
+
+    if (claims.type === 'statement' && claims.farmer_id) {
+      const { data: farmer } = await supabase.from('farmers').select('*').eq('id', claims.farmer_id).maybeSingle();
+      if (!farmer) return res.status(404).send('Farmer not found.');
+      const built = await buildFarmerStatementData({
+        farmer,
+        statementType: claims.st || 'monthly',
+        fromDate: claims.from || null,
+        toDate: claims.to || null,
+        periodLabel: '',
+      });
+      const buf = buildStatementPdfBuffer({
+        farmer,
+        statementType: claims.st || 'monthly',
+        periodLabel: built.periodLabel,
+        fromDate: built.fromDate,
+        toDate: built.toDate,
+        rows: built.rows,
+        summary: built.summary,
+        shop: built.shop,
+      });
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Disposition', `inline; filename="SKAS_Statement_${String(farmer.farmer_code || 'farmer').replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf"`);
+      return res.send(buf);
+    }
+
+    return res.status(400).send('Unsupported document type.');
+  } catch (err) {
+    console.error('[SKAS WA PDF Error]', err?.message || err);
+    return res.status(500).send('Could not generate document.');
+  }
+});
+
+// Official Meta WhatsApp Delivery Status Webhook (GET verify + POST HMAC-SHA256 verified)
 app.get('/api/webhooks/whatsapp', (req, res) => {
-  if (req.query['hub.mode'] === 'subscribe' && req.query['hub.verify_token'] === process.env.WHATSAPP_VERIFY_TOKEN) {
+  if (req.query['hub.mode'] === 'subscribe' && process.env.WHATSAPP_VERIFY_TOKEN && req.query['hub.verify_token'] === process.env.WHATSAPP_VERIFY_TOKEN) {
     return res.status(200).send(req.query['hub.challenge']);
   }
   return res.sendStatus(403);
 });
 
 app.post('/api/webhooks/whatsapp', async (req, res) => {
+  const sigCheck = verifyMetaWebhookSignature(
+    req.rawBody || Buffer.from(JSON.stringify(req.body || {}), 'utf8'),
+    req.get('x-hub-signature-256') || '',
+    process.env.WHATSAPP_APP_SECRET || '',
+  );
+  if (sigCheck.checked && !sigCheck.valid) {
+    return res.status(401).json({ error: 'Invalid webhook signature.' });
+  }
+
   try {
-    const statuses = req.body?.entry?.[0]?.changes?.[0]?.value?.statuses || [];
-    for (const s of statuses) {
-      if (s.id && s.status) {
-        await supabase.from('whatsapp_message_logs')
-          .update({ status: s.status, updated_at: new Date().toISOString() })
-          .eq('provider_message_id', s.id);
+    const entries = Array.isArray(req.body?.entry) ? req.body.entry : [];
+    for (const entry of entries) {
+      for (const change of entry?.changes || []) {
+        const statuses = change?.value?.statuses || [];
+        for (const s of statuses) {
+          if (!s?.id || !s?.status) continue;
+          const eventTs = s.timestamp ? new Date(Number(s.timestamp) * 1000).toISOString() : new Date().toISOString();
+          const errObj = Array.isArray(s.errors) ? s.errors[0] : null;
+          const eventHash = crypto.createHash('sha256').update(`${s.id}:${s.status}:${s.timestamp || ''}:${errObj?.code || ''}`).digest('hex');
+
+          await supabase.from('whatsapp_webhook_events').upsert({
+            event_hash: eventHash,
+            provider_message_id: String(s.id),
+            recipient_wa_id: String(s.recipient_id || ''),
+            event_status: String(s.status),
+            error_code: errObj?.code ? String(errObj.code) : null,
+            error_title: errObj?.title || errObj?.message || null,
+            event_timestamp: eventTs,
+            raw_payload: s,
+          }, { onConflict: 'event_hash', ignoreDuplicates: true }).catch(() => {});
+
+          const allowedStatus = ['sent', 'delivered', 'read', 'failed'].includes(s.status) ? s.status : null;
+          if (allowedStatus) {
+            const update = {
+              status: allowedStatus,
+              provider_status_at: eventTs,
+              updated_at: new Date().toISOString(),
+            };
+            if (allowedStatus === 'delivered') update.delivered_at = eventTs;
+            if (allowedStatus === 'read') { update.read_at = eventTs; update.delivered_at = eventTs; }
+            if (allowedStatus === 'failed') {
+              update.error_code = errObj?.code ? String(errObj.code) : 'WEBHOOK_FAILED';
+              update.error_message = errObj?.title || errObj?.message || 'Delivery failed per Meta webhook.';
+            }
+            await supabase.from('whatsapp_message_logs').update(update).eq('provider_message_id', String(s.id)).catch(() => {});
+          }
+        }
       }
     }
-    res.sendStatus(200);
-  } catch {
-    res.sendStatus(200);
+    return res.sendStatus(200);
+  } catch (err) {
+    console.error('[SKAS WA Webhook Error]', err?.message || err);
+    return res.sendStatus(200);
   }
 });
 
@@ -1551,6 +2313,21 @@ app.patch('/api/admin/farmers/:id/credit', requireAuth, requireRoles('master_adm
     new_status: updates.credit_status,
     notes: updates.credit_admin_notes,
   });
+
+  if (Number(existing.credit_limit) !== Number(updates.credit_limit) || existing.credit_status !== updates.credit_status) {
+    void dispatchEventNotification({
+      farmerId: data.id,
+      farmerName: data.full_name || existing.full_name || 'Farmer',
+      eventType: 'credit_limit_changed',
+      details: {
+        farmerId: data.id,
+        newLimit: updates.credit_limit,
+        creditStatus: updates.credit_status,
+      },
+      dedupKey: `credit_${data.id}_${updates.credit_limit}_${updates.credit_status}_${new Date().toISOString().slice(0, 16)}`,
+    });
+  }
+
   res.json(data);
 });
 
@@ -1644,6 +2421,67 @@ app.post('/api/admin/payments', requireAuth, requireRoles('master_admin', 'billi
     p_idempotency_key: req.body.idempotency_key || '',
   });
   if (error) return res.status(400).json({ error: error.message });
+
+  // Trigger payment received & partial/balance alerts strictly AFTER validated payment RPC succeeds
+  if (!data?.duplicate && req.body.farmer_id) {
+    const { data: fRow } = await supabase.from('farmers').select('full_name, outstanding_balance, preferred_language').eq('id', req.body.farmer_id).maybeSingle();
+    const allocatedIds = Array.isArray(req.body.bill_ids) ? req.body.bill_ids : [];
+    const paidAmt = Number(req.body.amount_paid || 0);
+    const newOutstanding = Number(data?.new_outstanding_balance ?? fRow?.outstanding_balance ?? 0);
+    const prevBalance = Math.round((newOutstanding + paidAmt) * 100) / 100;
+    const paymentKey = String(data?.payment_id || data?.receipt_number || req.body.idempotency_key || crypto.randomBytes(4).toString('hex'));
+    const commonPayDetails = {
+      farmerId: req.body.farmer_id,
+      paymentId: String(data?.payment_id || ''),
+      paymentAmount: paidAmt,
+      paymentMode: req.body.payment_mode || 'cash',
+      receiptNumber: String(data?.receipt_number || req.body.reference_note || ''),
+      referenceNote: String(req.body.reference_note || ''),
+      billAllocation: allocatedIds.length ? `${allocatedIds.length} bill(s)` : 'Account ledger (FIFO)',
+      outstandingAmount: newOutstanding,
+      previousBalance: prevBalance,
+      date: data?.payment_date || new Date().toISOString(),
+    };
+    void (async () => {
+      await dispatchEventNotification({
+        farmerId: req.body.farmer_id,
+        farmerName: fRow?.full_name || 'Farmer',
+        eventType: 'payment_received',
+        details: commonPayDetails,
+        dedupKey: `payment_ok_${paymentKey}`,
+        language: fRow?.preferred_language || 'en',
+      });
+      if (newOutstanding > 0.01 && paidAmt > 0) {
+        await dispatchEventNotification({
+          farmerId: req.body.farmer_id,
+          farmerName: fRow?.full_name || 'Farmer',
+          eventType: 'partial_payment',
+          details: commonPayDetails,
+          dedupKey: `payment_partial_${paymentKey}`,
+          language: fRow?.preferred_language || 'en',
+        });
+      }
+      if (Math.abs(prevBalance - newOutstanding) > 0.01) {
+        await dispatchEventNotification({
+          farmerId: req.body.farmer_id,
+          farmerName: fRow?.full_name || 'Farmer',
+          eventType: 'outstanding_balance_changed',
+          details: commonPayDetails,
+          dedupKey: `bal_pay_${paymentKey}`,
+          language: fRow?.preferred_language || 'en',
+        });
+      }
+      await syncFarmerBillReminderSchedules(req.body.farmer_id);
+      if (data?.payment_id) {
+        await sendWhatsAppPaymentReceiptById({
+          paymentId: data.payment_id,
+          allocationText: commonPayDetails.billAllocation,
+          staffId: req.user.staff_id || null,
+        });
+      }
+    })();
+  }
+
   res.status(201).json(data);
 });
 
@@ -2481,6 +3319,26 @@ app.post('/api/pos/bills', requireAuth, requireRoles('master_admin', 'billing_st
     } catch (_e) { /* keep billing resilient */ }
   }
 
+  if (data?.bill_id && !data?.duplicate) {
+    const prevBal = Number(farmer.outstanding_balance || 0);
+    const dueNow = Number(fullBill?.balance_due ?? Math.max(0, Number(fullBill?.total_amount ?? billTotal) - amountPaid));
+    void dispatchBillCreatedNotifications({
+      farmerId: farmer.id,
+      farmerName: farmer.full_name,
+      billId: data.bill_id,
+      billNumber: fullBill?.bill_number || data.bill_number || '',
+      billTotal: Number(fullBill?.total_amount ?? data.total_amount ?? billTotal),
+      paidAmount: Number(fullBill?.amount_paid ?? amountPaid),
+      balanceDue: dueNow,
+      previousBalance: prevBal,
+      newOutstanding: prevBal + dueNow,
+      items: fullBill?.bill_items?.length ? fullBill.bill_items : items,
+      billDate: fullBill?.bill_date || new Date().toISOString(),
+    });
+    void syncBillReminderSchedules(data.bill_id);
+    void autoSendWhatsAppBill(data.bill_id, req.user.staff_id || null);
+  }
+
   res.status(201).json({ ...data, loyalty_award: loyaltyAward, verification_code: billVerifyCode, bill: fullBill || null });
 });
 
@@ -2507,6 +3365,21 @@ app.post('/api/pos/credit-notes', requireAuth, requireRoles('master_admin'), asy
   }).select().single();
   if (error) return res.status(400).json({ error: error.message });
   await logAudit(req.user.role, req.user.staff_id, 'CREATE_CREDIT_NOTE', 'credit_note', data.id, { cnNo, billId, amount, reason });
+
+  const { data: fRow } = await supabase.from('farmers').select('full_name').eq('id', bill.farmer_id).maybeSingle();
+  void dispatchEventNotification({
+    farmerId: bill.farmer_id,
+    farmerName: fRow?.full_name || 'Farmer',
+    eventType: 'bill_corrected',
+    details: {
+      billId: bill.id,
+      billNumber: bill.bill_number || '',
+      adjustmentAmount: amount,
+      reason: `Credit note ${cnNo} issued for ₹${amount.toFixed(2)}. Reason: ${reason}`,
+    },
+    dedupKey: `credit_note_${data.id}`,
+  });
+
   res.status(201).json(data);
 });
 
@@ -2911,8 +3784,10 @@ app.post('/api/farmer/referrals', requireAuth, requireRoles('farmer'), async (re
 });
 
 app.post('/api/farmer/notifications/:id/read', requireAuth, requireRoles('farmer'), async (req, res) => {
-  await supabase.from('notifications').update({ is_read: true })
-    .eq('id', req.params.id).eq('farmer_id', req.user.farmer_id);
+  await supabase.from('notifications')
+    .update({ is_read: true, read_at: new Date().toISOString() })
+    .eq('id', req.params.id)
+    .eq('farmer_id', req.user.farmer_id);
   res.json({ success: true });
 });
 
@@ -3098,18 +3973,33 @@ app.post('/api/loyalty/offers', requireAuth, requireRoles('master_admin'), async
   }).select().single();
   if (error) return res.status(400).json({ error: error.message });
 
-  // Notify active farmers in-app (WhatsApp optional via Admin WA Center respecting consent)
-  const { data: activeFarmers } = await supabase.from('farmers').select('id').eq('is_active', true).limit(200);
-  if (activeFarmers && activeFarmers.length > 0) {
-    await supabase.from('notifications').insert(
-      activeFarmers.map((f) => ({
-        farmer_id: f.id,
-        title: `New Offer: ${data.offer_name}`,
-        message: data.description || `Check your Rewards tab for the latest ${data.offer_type} offer.`,
-        category: 'offer',
-      })),
-    );
-  }
+  const targetScope = ['all', 'selected_farmers', 'villages', 'districts', 'groups'].includes(b.target_scope) ? b.target_scope : 'all';
+  const targetValues = Array.isArray(b.target_values) ? b.target_values : [];
+
+  // Dispatch targeted real push notifications (respects farmer preferences & category switches)
+  const { data: activeFarmers } = await supabase.from('farmers').select('id, full_name, farmer_code, village, district, membership_level, credit_status, is_active').eq('is_active', true).limit(1000);
+  const targets = resolveTargetFarmers(activeFarmers || [], targetScope, targetValues);
+  const discountLabel = data.discount_type === 'percent' ? `${data.discount_value}% OFF` : (Number(data.discount_value) > 0 ? `₹${data.discount_value} OFF` : '');
+  const evType = data.offer_type === 'seasonal' ? 'seasonal_offer' : 'new_offer';
+
+  void runNotificationCampaign({
+    campaignType: data.offer_type === 'seasonal' ? 'seasonal_offer' : 'offer',
+    title: 'New Offer from Sri Kumaran Agro Service',
+    message: data.offer_name,
+    category: 'offer',
+    eventType: evType,
+    offerId: data.id,
+    productCategory: String(b.product_category || '').trim(),
+    discountLabel,
+    validUntil: data.valid_to || null,
+    imageUrl: data.image_url || null,
+    targetScope,
+    targetValues,
+    targetFarmers: targets,
+    createdBy: req.user.staff_id,
+    detailsExtra: { offerTitle: data.offer_name, description: data.description || '' },
+  });
+
   res.status(201).json(data);
 });
 
@@ -3940,94 +4830,35 @@ async function getOrIssueBillVerifyToken(billId) {
   return data;
 }
 
-// 1. Farmer Digital Passbook (real Supabase ledger, date filter, running balance)
+// 1. Farmer Digital Passbook (real Supabase ledger, date filter, statement modes, running balance)
 app.get('/api/farmer/passbook', requireAuth, requireRoles('farmer'), async (req, res) => {
   try {
     const farmerId = req.user.farmer_id;
-    const from = /^\d{4}-\d{2}-\d{2}$/.test(req.query.from || '') ? String(req.query.from) : null;
-    const to = /^\d{4}-\d{2}-\d{2}$/.test(req.query.to || '') ? String(req.query.to) : null;
+    const range = resolveStatementRange({
+      mode: req.query.mode || 'all',
+      from: req.query.from,
+      to: req.query.to,
+    });
+    const sortOrder = String(req.query.sort || 'asc').toLowerCase() === 'desc' ? 'desc' : 'asc';
 
-    const [{ data: farmer }, { data: allLedger }, { data: bills }, { data: payments }] = await Promise.all([
-      supabase.from('farmers').select('id, farmer_code, full_name, mobile_number, village, district, opening_balance, total_purchase, total_paid, outstanding_balance, credit_limit, is_active').eq('id', farmerId).single(),
-      supabase.from('account_ledger').select('*').eq('farmer_id', farmerId).order('txn_date', { ascending: true }).order('created_at', { ascending: true }),
-      supabase.from('bills').select('id, bill_number, is_cancelled').eq('farmer_id', farmerId),
-      supabase.from('payments').select('id, receipt_number, status').eq('farmer_id', farmerId),
-    ]);
-    if (!farmer) return res.status(404).json({ error: 'Farmer account not found.' });
+    const payload = await loadRealPassbookPayload({
+      farmerId,
+      mode: range.mode,
+      from: range.from,
+      to: range.to,
+      sortOrder,
+      includeCorrections: true,
+    });
+    if (!payload) return res.status(404).json({ error: 'Farmer account not found.' });
 
-    const cancelledBills = new Set((bills || []).filter((b) => b.is_cancelled).map((b) => b.bill_number));
-    const payStatusMap = new Map((payments || []).map((p) => [p.receipt_number, p.status]));
-
-    let openingForPeriod = Number(farmer.opening_balance || 0);
-    let running = openingForPeriod;
-    let totalPurchases = 0;
-    let totalPayments = 0;
-    const transactions = [];
-
-    (allLedger || []).forEach((row) => {
-      const txnDate = String(row.txn_date || row.created_at || '').slice(0, 10);
-      const debit = Number(row.debit_amount || 0);
-      const credit = Number(row.credit_amount || 0);
-      running = Number((running + debit - credit).toFixed(2));
-
-      if (from && txnDate < from) {
-        openingForPeriod = running;
-        return;
-      }
-      if (to && txnDate > to) return;
-
-      const et = String(row.entry_type || '').toLowerCase();
-      const desc = String(row.description || '').toLowerCase();
-      let txnType = 'Debit Adjustment';
-      if (et === 'debit' && (desc.includes('bill') || desc.includes('purchase') || String(row.reference_number || '').startsWith('SKAS-INV') || String(row.reference_number || '').startsWith('B'))) {
-        txnType = 'Purchase';
-        totalPurchases += debit;
-      } else if (et === 'credit' && (desc.includes('pay') || desc.includes('receipt') || credit > 0)) {
-        txnType = desc.includes('return') || desc.includes('credit note') ? 'Return' : 'Payment';
-        if (txnType === 'Payment') totalPayments += credit;
-      } else if (et === 'reversal' || desc.includes('return')) {
-        txnType = 'Return';
-      } else if (credit > 0) {
-        txnType = 'Credit Adjustment';
-      }
-
-      const ref = row.reference_number || '';
-      const status = cancelledBills.has(ref)
-        ? 'Cancelled'
-        : (payStatusMap.get(ref) || 'Posted');
-
-      transactions.push({
-        id: row.id,
-        txn_date: txnDate,
-        reference_number: ref,
-        txn_type: txnType,
-        description: row.description || txnType,
-        debit_amount: debit,
-        credit_amount: credit,
-        running_balance: row.running_balance != null ? Number(row.running_balance) : running,
-        status,
-      });
+    await logQrAudit('passbook', farmerId, req, 'success', {
+      mode: range.mode,
+      from: range.from,
+      to: range.to,
+      count: payload.transactions.length,
     });
 
-    const lastTxnDate = transactions.length > 0 ? transactions[transactions.length - 1].txn_date : null;
-    await logQrAudit('passbook', farmerId, req, 'success', { from, to, count: transactions.length });
-
-    res.json({
-      farmer_id: farmer.id,
-      farmer_code: farmer.farmer_code,
-      full_name: farmer.full_name,
-      opening_balance: openingForPeriod,
-      total_purchases: from || to ? totalPurchases : Number(farmer.total_purchase || totalPurchases),
-      total_payments: from || to ? totalPayments : Number(farmer.total_paid || totalPayments),
-      outstanding_balance: Number(farmer.outstanding_balance || 0),
-      available_credit: Math.max(0, Number(farmer.credit_limit || 0) - Number(farmer.outstanding_balance || 0)),
-      credit_limit: Number(farmer.credit_limit || 0),
-      closing_balance: transactions.length > 0 ? transactions[transactions.length - 1].running_balance : Number(farmer.outstanding_balance || 0),
-      last_transaction_date: lastTxnDate,
-      period_from: from,
-      period_to: to,
-      transactions: transactions.reverse(),
-    });
+    res.json(payload);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -4360,71 +5191,535 @@ app.put('/api/admin/support-settings', requireAuth, requireRoles('master_admin')
 // PHASE 11: PUSH NOTIFICATIONS, OFFLINE BILL SYNC, PAYMENT INTENTS & PWA META
 // ═══════════════════════════════════════════════════════════════════════════
 
-async function createNotificationDeduped({ farmerId, title, message, category = 'general', eventType = 'general', dedupKey = null }) {
+async function isCategoryEnabled(eventType) {
+  try {
+    const { data } = await supabase
+      .from('notification_category_settings')
+      .select('is_enabled, push_enabled, is_transactional')
+      .eq('category_key', eventType)
+      .maybeSingle();
+    if (!data) return { inApp: true, push: true };
+    return { inApp: data.is_enabled !== false, push: data.is_enabled !== false && data.push_enabled !== false };
+  } catch {
+    return { inApp: true, push: true };
+  }
+}
+
+async function isFarmerPrefAllowed(farmerId, eventType) {
+  try {
+    const { data: prefs } = await supabase.from('farmer_notification_preferences').select('*').eq('farmer_id', farmerId).maybeSingle();
+    if (!prefs) return { allowed: true, pushAllowed: true };
+    const pushAllowed = prefs.push_enabled !== false;
+    if ((eventType === 'new_offer' || eventType === 'seasonal_offer') && (prefs.offers_enabled === false || prefs.promotional_enabled === false)) {
+      return { allowed: false, pushAllowed: false };
+    }
+    if (eventType === 'shop_announcement' && prefs.announcement_alerts_enabled === false) {
+      return { allowed: false, pushAllowed: false };
+    }
+    if (eventType === 'statement_available' && prefs.statement_alerts_enabled === false) {
+      return { allowed: false, pushAllowed: false };
+    }
+    if (eventType.startsWith('field_visit_') && prefs.field_visit_alerts_enabled === false) {
+      return { allowed: false, pushAllowed: false };
+    }
+    if ((eventType === 'credit_due' || eventType === 'payment_reminder') && prefs.credit_reminders_enabled === false) {
+      return { allowed: false, pushAllowed: false };
+    }
+    return { allowed: true, pushAllowed };
+  } catch {
+    return { allowed: true, pushAllowed: true };
+  }
+}
+
+async function dispatchPushToFarmerDevices({ notification, farmerId, campaignId = null }) {
+  const result = { sent: 0, failed: 0, skipped: 0, invalidTokens: 0 };
+  if (!notification || !farmerId) return result;
+
+  const { data: subs } = await supabase
+    .from('push_subscriptions')
+    .select('*')
+    .eq('farmer_id', farmerId)
+    .eq('is_active', true)
+    .eq('channel', 'fcm_android');
+
+  const devices = subs || [];
+  if (!devices.length) {
+    result.skipped = 1;
+    await supabase.from('notification_delivery_logs').insert({
+      notification_id: notification.id,
+      farmer_id: farmerId,
+      campaign_id: campaignId,
+      event_type: notification.event_type || 'general',
+      provider: 'in_app',
+      status: 'skipped',
+      attempt_count: 1,
+      error_code: 'NO_ACTIVE_DEVICE',
+      error_message: 'Saved in Notification Center; no active Android push token registered.',
+      last_attempt_at: new Date().toISOString(),
+    }).catch(() => {});
+    return result;
+  }
+
+  for (const dev of devices) {
+    const token = dev.device_token || dev.endpoint;
+    const fcmRes = await sendFcmMessage({
+      deviceToken: token,
+      title: notification.title,
+      body: notification.message,
+      eventType: notification.event_type || 'general',
+      priority: notification.priority || 'normal',
+      imageUrl: notification.image_url || null,
+      data: {
+        notification_id: notification.id,
+        category: notification.category || 'general',
+        target_type: notification.target_type || '',
+        target_id: notification.target_id || '',
+        action_label: notification.action_label || '',
+        image_url: notification.image_url || '',
+      },
+    });
+
+    const nowIso = new Date().toISOString();
+    if (fcmRes.ok) {
+      result.sent += 1;
+      await supabase.from('push_subscriptions').update({
+        last_success_at: nowIso,
+        failure_count: 0,
+        invalidated_reason: null,
+        updated_at: nowIso,
+      }).eq('id', dev.id).catch(() => {});
+      await supabase.from('notification_delivery_logs').insert({
+        notification_id: notification.id,
+        farmer_id: farmerId,
+        subscription_id: dev.id,
+        campaign_id: campaignId,
+        event_type: notification.event_type || 'general',
+        provider: 'fcm_android',
+        status: 'sent',
+        attempt_count: 1,
+        provider_message_id: fcmRes.messageId || null,
+        last_attempt_at: nowIso,
+        delivered_at: nowIso,
+      }).catch(() => {});
+    } else if (fcmRes.invalidToken) {
+      result.invalidTokens += 1;
+      result.failed += 1;
+      await supabase.from('push_subscriptions').update({
+        is_active: false,
+        last_failure_at: nowIso,
+        failure_count: Number(dev.failure_count || 0) + 1,
+        invalidated_reason: fcmRes.errorCode || 'INVALID_TOKEN',
+        updated_at: nowIso,
+      }).eq('id', dev.id).catch(() => {});
+      await supabase.from('notification_delivery_logs').insert({
+        notification_id: notification.id,
+        farmer_id: farmerId,
+        subscription_id: dev.id,
+        campaign_id: campaignId,
+        event_type: notification.event_type || 'general',
+        provider: 'fcm_android',
+        status: 'invalid_token',
+        attempt_count: 1,
+        error_code: fcmRes.errorCode || 'INVALID_TOKEN',
+        error_message: fcmRes.errorMessage || 'Device token deactivated.',
+        last_attempt_at: nowIso,
+      }).catch(() => {});
+    } else {
+      result.failed += 1;
+      await supabase.from('push_subscriptions').update({
+        last_failure_at: nowIso,
+        failure_count: Number(dev.failure_count || 0) + 1,
+        updated_at: nowIso,
+      }).eq('id', dev.id).catch(() => {});
+      await supabase.from('notification_delivery_logs').insert({
+        notification_id: notification.id,
+        farmer_id: farmerId,
+        subscription_id: dev.id,
+        campaign_id: campaignId,
+        event_type: notification.event_type || 'general',
+        provider: 'fcm_android',
+        status: fcmRes.notConfigured ? 'skipped' : 'failed',
+        attempt_count: 1,
+        error_code: fcmRes.errorCode || 'SEND_ERROR',
+        error_message: fcmRes.errorMessage || 'Push dispatch failed.',
+        next_retry_at: fcmRes.notConfigured ? null : computeNextRetryIso(1),
+        last_attempt_at: nowIso,
+      }).catch(() => {});
+    }
+  }
+  return result;
+}
+
+async function createNotificationDeduped({
+  farmerId,
+  title,
+  message,
+  category = 'general',
+  eventType = 'general',
+  dedupKey = null,
+  targetType = null,
+  targetId = null,
+  actionLabel = null,
+  imageUrl = null,
+  attachmentUrl = null,
+  metadata = {},
+  priority = 'normal',
+  language = 'en',
+  sentBy = null,
+  senderName = 'Sri Kumaran Agro Service',
+  campaignId = null,
+  sendPush = true,
+}) {
   try {
     if (!farmerId || !title) return null;
     if (dedupKey) {
       const { data: existing } = await supabase.from('notifications').select('id').eq('dedup_key', dedupKey).maybeSingle();
       if (existing) return null;
     }
-    const promoTypes = new Set(['new_offer', 'promotional']);
-    const advisoryTypes = new Set(['new_advisory']);
-    const { data: prefs } = await supabase.from('farmer_notification_preferences').select('*').eq('farmer_id', farmerId).maybeSingle();
-    if (prefs) {
-      if (promoTypes.has(eventType) && !prefs.promotional_enabled) return null;
-      if (eventType === 'new_offer' && !prefs.offers_enabled) return null;
-      if (advisoryTypes.has(eventType) && !prefs.advisory_enabled) return null;
-      if (eventType === 'statement_available' && !prefs.statement_alerts_enabled) return null;
-    }
-    const { data } = await supabase.from('notifications').insert({
+    const catCfg = await isCategoryEnabled(eventType);
+    if (!catCfg.inApp) return null;
+    const prefCfg = await isFarmerPrefAllowed(farmerId, eventType);
+    if (!prefCfg.allowed) return null;
+
+    const safeLang = language === 'ta' ? 'ta' : 'en';
+    const { data, error } = await supabase.from('notifications').insert({
       farmer_id: farmerId,
       title: String(title).slice(0, 140),
-      message: String(message || '').slice(0, 500),
+      message: String(message || '').slice(0, 1000),
       category,
       event_type: eventType,
       dedup_key: dedupKey || null,
+      target_type: targetType || null,
+      target_id: targetId || null,
+      action_label: actionLabel || null,
+      image_url: sanitizeHttpsUrl(imageUrl),
+      attachment_url: sanitizeHttpsUrl(attachmentUrl),
+      metadata: metadata || {},
+      priority: normalizePriority(priority),
+      language: safeLang,
+      sent_by: sentBy || null,
+      sender_name: String(senderName || 'Sri Kumaran Agro Service').slice(0, 80),
+      campaign_id: campaignId || null,
     }).select().single();
+    if (error || !data) return null;
+
+    if (sendPush && catCfg.push && prefCfg.pushAllowed) {
+      await dispatchPushToFarmerDevices({ notification: data, farmerId, campaignId });
+    }
     return data;
   } catch (_err) {
     return null;
   }
 }
 
+async function resolveLanguageForFarmer(farmerId, languageOverride = null) {
+  if (languageOverride === 'en' || languageOverride === 'ta') return languageOverride;
+  const { data } = await supabase.from('farmers').select('preferred_language').eq('id', farmerId).maybeSingle();
+  return resolveFarmerLanguage('preferred', data?.preferred_language || 'en');
+}
+
+async function dispatchEventNotification({
+  farmerId,
+  farmerName = 'Farmer',
+  eventType,
+  details = {},
+  dedupKey = null,
+  campaignId = null,
+  language = null,
+  sentBy = null,
+  senderName = 'Sri Kumaran Agro Service',
+}) {
+  const resolvedLang = await resolveLanguageForFarmer(farmerId, language);
+  const rendered = buildEventNotification({ eventType, farmerName, details, language: resolvedLang });
+  return createNotificationDeduped({
+    farmerId,
+    title: rendered.title,
+    message: rendered.message,
+    category: rendered.category,
+    eventType: rendered.eventType,
+    dedupKey,
+    targetType: rendered.targetType,
+    targetId: rendered.targetId,
+    actionLabel: rendered.actionLabel,
+    imageUrl: rendered.imageUrl || null,
+    attachmentUrl: rendered.attachmentUrl || null,
+    metadata: rendered.metadata || {},
+    priority: rendered.priority || 'normal',
+    language: rendered.language || resolvedLang,
+    sentBy,
+    senderName,
+    campaignId,
+  });
+}
+
+async function dispatchBillCreatedNotifications({
+  farmerId,
+  farmerName,
+  billId,
+  billNumber,
+  billTotal,
+  paidAmount,
+  balanceDue,
+  previousBalance = 0,
+  newOutstanding = null,
+  items = [],
+  billDate,
+}) {
+  const productSummary = (Array.isArray(items) ? items : [])
+    .slice(0, 4)
+    .map((it) => `${it.product_name || 'Item'} x ${Number(it.quantity || 1)}`)
+    .join(', ');
+  const resolvedOutstanding = newOutstanding !== null ? Number(newOutstanding) : Number(balanceDue);
+  const common = {
+    farmerId,
+    billId,
+    billNumber,
+    billAmount: billTotal,
+    paidAmount,
+    outstandingAmount: resolvedOutstanding,
+    previousBalance,
+    date: billDate,
+    productSummary,
+    items,
+  };
+  await dispatchEventNotification({ farmerId, farmerName, eventType: 'new_purchase', details: common, dedupKey: `bill_purchase_${billId}` });
+  await dispatchEventNotification({ farmerId, farmerName, eventType: 'bill_generated', details: common, dedupKey: `bill_gen_${billId}` });
+  if (Number(balanceDue) > 0.01) {
+    await dispatchEventNotification({ farmerId, farmerName, eventType: 'credit_balance_increased', details: common, dedupKey: `bill_credit_inc_${billId}` });
+  }
+}
+
+async function runNotificationCampaign({
+  campaignIdExisting = null,
+  campaignType,
+  title,
+  message,
+  category = 'announcement',
+  eventType = 'shop_announcement',
+  offerId = null,
+  productCategory = '',
+  discountLabel = '',
+  validUntil = null,
+  imageUrl = null,
+  attachmentUrl = null,
+  targetType = null,
+  targetId = null,
+  targetScope = 'all',
+  targetValues = [],
+  targetFarmers = [],
+  languageMode = 'preferred',
+  priority = 'normal',
+  createdBy = null,
+  senderName = 'Sri Kumaran Agro Service',
+  detailsExtra = {},
+}) {
+  const safeImage = sanitizeHttpsUrl(imageUrl);
+  const safeAttachment = sanitizeHttpsUrl(attachmentUrl);
+  const safePriority = normalizePriority(priority);
+  const campaignKey = makeCampaignDedupKey(campaignType);
+  let camp = null;
+  if (campaignIdExisting) {
+    const { data } = await supabase
+      .from('notification_campaigns')
+      .update({ status: 'processing', target_count: targetFarmers.length })
+      .eq('id', campaignIdExisting)
+      .select()
+      .single()
+      .catch(() => ({ data: null }));
+    camp = data;
+  } else {
+    const { data } = await supabase.from('notification_campaigns').insert({
+      campaign_type: campaignType,
+      title: String(title).slice(0, 140),
+      message: String(message).slice(0, 1000),
+      category,
+      offer_id: offerId || null,
+      product_category: productCategory,
+      discount_label: discountLabel,
+      valid_until: validUntil || null,
+      image_url: safeImage,
+      attachment_url: safeAttachment,
+      target_type: targetType || null,
+      target_id: targetId || null,
+      action_label: eventType.includes('offer') ? 'View Offer' : 'Open App',
+      target_scope: targetScope,
+      target_values: targetValues,
+      target_count: targetFarmers.length,
+      language_mode: ['en', 'ta', 'preferred'].includes(languageMode) ? languageMode : 'preferred',
+      priority: safePriority,
+      sender_name: String(senderName || 'Sri Kumaran Agro Service').slice(0, 80),
+      status: 'processing',
+      idempotency_key: campaignKey,
+      created_by: createdBy || null,
+    }).select().single().catch(() => ({ data: null }));
+    camp = data;
+  }
+
+  let sentCount = 0;
+  let failedCount = 0;
+  let skippedCount = 0;
+
+  for (const farmer of targetFarmers) {
+    const lang = resolveFarmerLanguage(languageMode, farmer.preferred_language || 'en');
+    const rendered = buildEventNotification({
+      eventType,
+      farmerName: farmer.full_name || 'Farmer',
+      language: lang,
+      details: {
+        farmerId: farmer.id,
+        offerId,
+        offerTitle: detailsExtra.offerTitle || title,
+        description: detailsExtra.description || message,
+        productCategory,
+        discountLabel,
+        validUntil,
+        imageUrl: safeImage,
+        attachmentUrl: safeAttachment,
+        targetType: targetType || undefined,
+        targetId: targetId || undefined,
+        priority: safePriority,
+        category,
+        title,
+        message,
+      },
+    });
+    const inserted = await createNotificationDeduped({
+      farmerId: farmer.id,
+      title: rendered.title,
+      message: rendered.message,
+      category: rendered.category,
+      eventType: rendered.eventType,
+      dedupKey: `${campaignKey}_${farmer.id}`,
+      targetType: rendered.targetType,
+      targetId: rendered.targetId,
+      actionLabel: rendered.actionLabel,
+      imageUrl: rendered.imageUrl || safeImage,
+      attachmentUrl: rendered.attachmentUrl || safeAttachment,
+      metadata: rendered.metadata || {},
+      priority: rendered.priority || safePriority,
+      language: lang,
+      sentBy: createdBy,
+      senderName,
+      campaignId: camp?.id || null,
+      sendPush: true,
+    });
+    if (inserted) sentCount += 1;
+    else skippedCount += 1;
+  }
+
+  if (camp?.id) {
+    await supabase.from('notification_campaigns').update({
+      sent_count: sentCount,
+      failed_count: failedCount,
+      skipped_count: skippedCount,
+      status: failedCount > 0 ? (sentCount > 0 ? 'partial' : 'failed') : 'completed',
+      completed_at: new Date().toISOString(),
+    }).eq('id', camp.id).catch(() => {});
+  }
+  return { campaign: camp, target_count: targetFarmers.length, sent_count: sentCount, failed_count: failedCount, skipped_count: skippedCount };
+}
+
 // 1. PWA / App Update metadata (no secrets exposed)
 app.get('/api/pwa/version', (_req, res) => {
+  const pushStatus = getPushProviderStatus();
   res.json({
     app_name: 'Sri Kumaran Agro Service',
     short_name: 'Sri Kumaran Agro',
     version: process.env.PWA_APP_VERSION || '1.1.0',
     web_push_public_key: process.env.VAPID_PUBLIC_KEY || '',
-    push_provider: process.env.VAPID_PUBLIC_KEY ? 'web_push_vapid' : 'in_app_polling',
+    push_provider: pushStatus.fcm_configured ? 'fcm_http_v1' : (pushStatus.web_push_configured ? 'web_push_vapid' : 'in_app_polling'),
+    fcm_configured: pushStatus.fcm_configured,
   });
 });
 
-// 2. Paginated Notification History & Preferences
+// 2. Paginated Notification History, Category Filter & Preferences
 app.get('/api/farmer/notifications/paged', requireAuth, requireRoles('farmer'), async (req, res) => {
   const page = Math.max(1, Number(req.query.page || 1));
   const limit = Math.min(50, Math.max(1, Number(req.query.limit || 20)));
+  const category = String(req.query.category || '').trim().toLowerCase();
   const from = (page - 1) * limit;
   const to = from + limit - 1;
-  const { data, error, count } = await supabase
+
+  let query = supabase
     .from('notifications')
     .select('*', { count: 'exact' })
     .eq('farmer_id', req.user.farmer_id)
     .order('created_at', { ascending: false })
     .range(from, to);
+
+  if (category && category !== 'all') {
+    query = query.eq('category', category);
+  }
+  const { data, error, count } = await query;
   if (error) return res.status(400).json({ error: error.message });
-  res.json({ items: data || [], page, limit, total: count || 0, has_more: (to + 1) < (count || 0) });
+
+  const items = (data || []).filter((n) => n.deleted_by_farmer !== true);
+  const { data: unreadRows } = await supabase
+    .from('notifications')
+    .select('id, deleted_by_farmer')
+    .eq('farmer_id', req.user.farmer_id)
+    .eq('is_read', false);
+  const unreadCount = (unreadRows || []).filter((r) => r.deleted_by_farmer !== true).length;
+
+  res.json({
+    items,
+    page,
+    limit,
+    total: count || items.length,
+    unread_count: unreadCount,
+    has_more: (to + 1) < (count || 0),
+  });
+});
+
+app.post('/api/farmer/notifications/read-all', requireAuth, requireRoles('farmer'), async (req, res) => {
+  const { error } = await supabase
+    .from('notifications')
+    .update({ is_read: true, read_at: new Date().toISOString() })
+    .eq('farmer_id', req.user.farmer_id)
+    .eq('is_read', false);
+  if (error) return res.status(400).json({ error: error.message });
+  res.json({ success: true });
+});
+
+app.delete('/api/farmer/notifications/:id', requireAuth, requireRoles('farmer'), async (req, res) => {
+  const nowIso = new Date().toISOString();
+  const { error } = await supabase
+    .from('notifications')
+    .update({ deleted_by_farmer: true, deleted_at: nowIso })
+    .eq('id', req.params.id)
+    .eq('farmer_id', req.user.farmer_id);
+  if (error) return res.status(400).json({ error: error.message });
+  res.json({ success: true });
+});
+
+app.delete('/api/farmer/notifications', requireAuth, requireRoles('farmer'), async (req, res) => {
+  const nowIso = new Date().toISOString();
+  const { error } = await supabase
+    .from('notifications')
+    .update({ deleted_by_farmer: true, deleted_at: nowIso })
+    .eq('farmer_id', req.user.farmer_id);
+  if (error) return res.status(400).json({ error: error.message });
+  res.json({ success: true });
 });
 
 app.get('/api/farmer/notification-prefs', requireAuth, requireRoles('farmer'), async (req, res) => {
-  const { data } = await supabase.from('farmer_notification_preferences').select('*').eq('farmer_id', req.user.farmer_id).maybeSingle();
-  res.json(data || {
-    farmer_id: req.user.farmer_id,
-    promotional_enabled: true,
-    advisory_enabled: true,
-    offers_enabled: true,
-    statement_alerts_enabled: true,
+  const [{ data }, { data: farmerRow }] = await Promise.all([
+    supabase.from('farmer_notification_preferences').select('*').eq('farmer_id', req.user.farmer_id).maybeSingle(),
+    supabase.from('farmers').select('preferred_language').eq('id', req.user.farmer_id).maybeSingle(),
+  ]);
+  res.json({
+    ...(data || {
+      farmer_id: req.user.farmer_id,
+      promotional_enabled: true,
+      advisory_enabled: true,
+      offers_enabled: true,
+      statement_alerts_enabled: true,
+      push_enabled: true,
+      field_visit_alerts_enabled: true,
+      credit_reminders_enabled: true,
+      announcement_alerts_enabled: true,
+    }),
+    preferred_language: farmerRow?.preferred_language === 'ta' ? 'ta' : 'en',
   });
 });
 
@@ -4436,43 +5731,82 @@ app.put('/api/farmer/notification-prefs', requireAuth, requireRoles('farmer'), a
     advisory_enabled: b.advisory_enabled !== false,
     offers_enabled: b.offers_enabled !== false,
     statement_alerts_enabled: b.statement_alerts_enabled !== false,
+    push_enabled: b.push_enabled !== false,
+    field_visit_alerts_enabled: b.field_visit_alerts_enabled !== false,
+    credit_reminders_enabled: b.credit_reminders_enabled !== false,
+    announcement_alerts_enabled: b.announcement_alerts_enabled !== false,
     updated_at: new Date().toISOString(),
   };
   const { data, error } = await supabase.from('farmer_notification_preferences').upsert(payload).select().single();
   if (error) return res.status(400).json({ error: error.message });
-  res.json(data);
+  let preferredLang = 'en';
+  if (b.preferred_language === 'ta' || b.preferred_language === 'en') {
+    preferredLang = b.preferred_language;
+    await supabase.from('farmers').update({ preferred_language: preferredLang }).eq('id', req.user.farmer_id).catch(() => {});
+  }
+  res.json({ ...data, preferred_language: preferredLang });
 });
 
-// 3. Push Subscription Registration (Web Push VAPID or Android local sync — NO Firebase)
+// 3. Push Device Token Registration (real Android FCM token or optional Web Push VAPID)
 app.post('/api/push/subscribe', requireAuth, async (req, res) => {
   const b = req.body || {};
-  const endpoint = String(b.endpoint || '').trim();
-  if (!endpoint) return res.status(400).json({ error: 'Subscription endpoint is required.' });
-  const channel = b.channel === 'android_local_sync' ? 'android_local_sync' : 'web_push';
+  const rawToken = String(b.device_token || b.endpoint || '').trim();
+  if (!rawToken || rawToken.length < 8) {
+    return res.status(400).json({ error: 'Valid device token or subscription endpoint is required.' });
+  }
+  const channel = ['fcm_android', 'android_local_sync', 'web_push'].includes(b.channel)
+    ? b.channel
+    : 'fcm_android';
+  const nowIso = new Date().toISOString();
   const row = {
     farmer_id: req.user.role === 'farmer' ? req.user.farmer_id : null,
     staff_id: req.user.role !== 'farmer' ? req.user.staff_id : null,
     channel,
-    endpoint,
+    endpoint: rawToken,
+    device_token: channel === 'fcm_android' ? rawToken : null,
+    platform: String(b.platform || (channel === 'web_push' ? 'web' : 'android')).slice(0, 24),
+    app_version: String(b.app_version || '').slice(0, 32),
     p256dh: String(b.p256dh || ''),
     auth_key: String(b.auth_key || ''),
-    device_label: String(b.device_label || '').slice(0, 100),
+    device_label: String(b.device_label || 'Android Device').slice(0, 100),
     is_active: true,
-    updated_at: new Date().toISOString(),
+    failure_count: 0,
+    invalidated_reason: null,
+    last_seen_at: nowIso,
+    updated_at: nowIso,
   };
-  const { data, error } = await supabase.from('push_subscriptions').upsert(row, { onConflict: 'endpoint' }).select('id, channel, is_active').single();
+  const { data, error } = await supabase
+    .from('push_subscriptions')
+    .upsert(row, { onConflict: 'endpoint' })
+    .select('id, channel, platform, device_label, is_active, last_seen_at')
+    .single();
   if (error) return res.status(400).json({ error: error.message });
-  res.json(data);
+  res.json({ ...data, fcm_configured: isFcmConfigured() });
 });
 
 app.post('/api/push/unsubscribe', requireAuth, async (req, res) => {
-  const endpoint = String(req.body?.endpoint || '').trim();
-  if (!endpoint) return res.status(400).json({ error: 'endpoint is required.' });
+  const endpoint = String(req.body?.device_token || req.body?.endpoint || '').trim();
+  if (!endpoint) return res.status(400).json({ error: 'device_token or endpoint is required.' });
   let q = supabase.from('push_subscriptions').update({ is_active: false, updated_at: new Date().toISOString() }).eq('endpoint', endpoint);
   if (req.user.role === 'farmer') q = q.eq('farmer_id', req.user.farmer_id);
   else q = q.eq('staff_id', req.user.staff_id);
   await q;
   res.json({ success: true });
+});
+
+app.get('/api/farmer/push/devices', requireAuth, requireRoles('farmer'), async (req, res) => {
+  const { data, error } = await supabase
+    .from('push_subscriptions')
+    .select('id, channel, platform, device_label, app_version, is_active, last_seen_at, last_success_at')
+    .eq('farmer_id', req.user.farmer_id)
+    .eq('is_active', true)
+    .order('last_seen_at', { ascending: false });
+  if (error) return res.status(400).json({ error: error.message });
+  res.json({
+    items: data || [],
+    fcm_configured: isFcmConfigured(),
+    provider_status: getPushProviderStatus(),
+  });
 });
 
 // 4. Honest Farmer Payment Intents (NO fake payment verification!)
@@ -4845,9 +6179,1702 @@ app.post('/api/admin/ledger/reverse', requireAuth, requireRoles('master_admin'),
       p_reason: reason,
     });
     if (error) return res.status(400).json({ error: error.message });
+    // After successful reversal commit, notify farmer via push notification
+    void (async () => {
+      try {
+        const { data: orig } = await supabase
+          .from('account_ledger')
+          .select('farmer_id, reference_number')
+          .eq('id', entryId)
+          .maybeSingle();
+        if (!orig?.farmer_id) return;
+        const { data: farmer } = await supabase
+          .from('farmers')
+          .select('id, full_name, preferred_language')
+          .eq('id', orig.farmer_id)
+          .maybeSingle();
+        if (!farmer) return;
+        await emitFarmerNotification({
+          farmerId: farmer.id,
+          title: 'Account Reversal Recorded',
+          message: `Dear ${farmer.full_name}, an audited reversal (${data?.reference_number || 'REV'}) for ${orig.reference_number} was posted. Updated balance: ₹${Number(data?.balance_after || 0).toFixed(2)}.`,
+          category: 'account',
+          eventType: 'balance_updated',
+          dedupKey: `rev:${data?.reversal_entry_id || entryId}`,
+          targetType: 'ledger',
+          targetId: data?.reversal_entry_id || entryId,
+          actionLabel: 'View Passbook',
+          language: farmer.preferred_language || 'en',
+          sentBy: req.user.staff_id,
+        });
+      } catch (_e) { /* keep committed reversal resilient */ }
+    })();
     res.json({ success: true, reversal: data });
   } catch (err) {
     res.status(500).json({ error: err.message || 'Ledger reversal failed' });
+  }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ADMIN NOTIFICATION CONTROL PANEL (STRICT ROLE-BASED PERMISSIONS)
+// ═══════════════════════════════════════════════════════════════════════════
+
+app.get('/api/admin/notifications/overview', requireAuth, requireRoles('master_admin', 'branch_manager'), async (_req, res) => {
+  const [
+    { data: categories },
+    { data: campaigns },
+    { data: logs },
+    { count: activeDevices },
+    { data: reminderCfg },
+    { data: biz },
+  ] = await Promise.all([
+    supabase.from('notification_category_settings').select('*').order('display_name', { ascending: true }),
+    supabase.from('notification_campaigns').select('*').order('created_at', { ascending: false }).limit(25),
+    supabase.from('notification_delivery_logs').select('id, status').order('created_at', { ascending: false }).limit(500),
+    supabase.from('push_subscriptions').select('*', { count: 'exact', head: true }).eq('is_active', true).eq('channel', 'fcm_android'),
+    supabase.from('payment_reminder_settings').select('*').eq('id', 1).maybeSingle(),
+    supabase.from('business_settings').select('notification_sender_name, notification_contact_phone, business_name, phone').eq('id', 1).maybeSingle(),
+  ]);
+
+  const logList = logs || [];
+  res.json({
+    provider_status: getPushProviderStatus(),
+    active_android_devices: activeDevices || 0,
+    total_sent: logList.filter((l) => l.status === 'sent').length,
+    total_failed: logList.filter((l) => l.status === 'failed' || l.status === 'invalid_token').length,
+    total_skipped: logList.filter((l) => l.status === 'skipped').length,
+    categories: categories || [],
+    campaigns: campaigns || [],
+    reminder_settings: reminderCfg || { id: 1, enabled: false, frequency_days: 7, min_outstanding_amount: 500, reminder_hour_ist: 9, max_reminders_per_cycle: 3, overdue_escalation_days: 7, shop_contact_phone: '' },
+    branding: {
+      sender_name: biz?.notification_sender_name || biz?.business_name || 'Sri Kumaran Agro Service',
+      contact_phone: biz?.notification_contact_phone || biz?.phone || '',
+    },
+  });
+});
+
+app.put('/api/admin/notifications/categories/:key', requireAuth, requireRoles('master_admin'), async (req, res) => {
+  const b = req.body || {};
+  const { data, error } = await supabase
+    .from('notification_category_settings')
+    .update({
+      is_enabled: b.is_enabled !== false,
+      push_enabled: b.push_enabled !== false,
+      updated_by: req.user.staff_id,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('category_key', req.params.key)
+    .select()
+    .single();
+  if (error) return res.status(400).json({ error: error.message });
+  await logAudit(req, 'NOTIF_CATEGORY_UPDATED', 'notification_category_settings', null, { key: req.params.key, is_enabled: data.is_enabled, push_enabled: data.push_enabled });
+  res.json(data);
+});
+
+app.put('/api/admin/notifications/reminder-schedule', requireAuth, requireRoles('master_admin'), async (req, res) => {
+  const b = req.body || {};
+  const payload = {
+    id: 1,
+    enabled: Boolean(b.enabled),
+    frequency_days: Math.min(90, Math.max(1, Number(b.frequency_days || 7))),
+    min_outstanding_amount: Math.max(0, Number(b.min_outstanding_amount || 0)),
+    reminder_hour_ist: Math.min(23, Math.max(0, Number(b.reminder_hour_ist ?? 9))),
+    max_reminders_per_cycle: Math.min(10, Math.max(1, Number(b.max_reminders_per_cycle || 3))),
+    overdue_escalation_days: Math.min(90, Math.max(1, Number(b.overdue_escalation_days || 7))),
+    shop_contact_phone: String(b.shop_contact_phone || '').trim().slice(0, 30),
+    updated_by: req.user.staff_id,
+    updated_at: new Date().toISOString(),
+  };
+  const { data, error } = await supabase.from('payment_reminder_settings').upsert(payload).select().single();
+  if (error) return res.status(400).json({ error: error.message });
+  await logAudit(req, 'REMINDER_SCHEDULE_UPDATED', 'payment_reminder_settings', null, payload);
+  res.json(data);
+});
+
+app.put('/api/admin/notifications/branding', requireAuth, requireRoles('master_admin'), async (req, res) => {
+  const b = req.body || {};
+  const senderName = String(b.sender_name || 'Sri Kumaran Agro Service').trim().slice(0, 80);
+  const contactPhone = String(b.contact_phone || '').trim().slice(0, 30);
+  const { data, error } = await supabase
+    .from('business_settings')
+    .upsert({
+      id: 1,
+      notification_sender_name: senderName,
+      notification_contact_phone: contactPhone,
+      updated_at: new Date().toISOString(),
+    })
+    .select('notification_sender_name, notification_contact_phone')
+    .single();
+  if (error) return res.status(400).json({ error: error.message });
+  await logAudit(req, 'NOTIF_BRANDING_UPDATED', 'business_settings', null, { senderName, contactPhone });
+  res.json({ sender_name: data.notification_sender_name, contact_phone: data.notification_contact_phone });
+});
+
+app.get('/api/admin/notifications/campaigns', requireAuth, requireRoles('master_admin', 'branch_manager'), async (_req, res) => {
+  const { data, error } = await supabase
+    .from('notification_campaigns')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .limit(50);
+  if (error) return res.status(400).json({ error: error.message });
+  res.json({ items: data || [] });
+});
+
+// Search farmers by name, mobile number, or farmer code for targeted Admin notifications
+app.get('/api/admin/notifications/farmers/search', requireAuth, requireRoles('master_admin', 'branch_manager'), async (req, res) => {
+  const q = String(req.query.q || '').trim().replace(/[%_,()]/g, '');
+  let query = supabase
+    .from('farmers')
+    .select('id, farmer_code, full_name, mobile_number, village, district, preferred_language, outstanding_balance')
+    .eq('is_active', true)
+    .order('full_name', { ascending: true })
+    .limit(30);
+  if (q.length > 0) {
+    query = query.or(`full_name.ilike.%${q}%,mobile_number.ilike.%${q}%,farmer_code.ilike.%${q}%,village.ilike.%${q}%`);
+  }
+  const { data, error } = await query;
+  if (error) return res.status(400).json({ error: error.message });
+  res.json({ items: data || [] });
+});
+
+// Live preview using the real English/Tamil notification template renderer (sends nothing)
+app.post('/api/admin/notifications/preview', requireAuth, requireRoles('master_admin', 'branch_manager'), async (req, res) => {
+  const b = req.body || {};
+  const campaignType = String(b.campaign_type || 'manual');
+  const eventType = campaignType === 'offer' ? 'new_offer'
+    : campaignType === 'seasonal_offer' ? 'seasonal_offer'
+      : campaignType === 'payment_alert' ? 'payment_alert'
+        : campaignType === 'manual' ? 'manual_admin'
+          : 'shop_announcement';
+  const lang = b.language_mode === 'ta' ? 'ta' : 'en';
+  const rendered = buildEventNotification({
+    eventType,
+    farmerName: String(b.sample_farmer_name || (lang === 'ta' ? 'விவசாயி' : 'Farmer')),
+    language: lang,
+    details: {
+      offerTitle: b.title,
+      description: b.message,
+      title: b.title,
+      message: b.message,
+      productCategory: b.product_category || '',
+      discountLabel: b.discount_label || '',
+      validUntil: b.valid_until || null,
+      imageUrl: b.image_url || null,
+      attachmentUrl: b.attachment_url || null,
+      priority: b.priority || 'normal',
+      category: b.category || (campaignType === 'payment_alert' ? 'payment' : campaignType.includes('offer') ? 'offer' : 'announcement'),
+    },
+  });
+  res.json({
+    title: rendered.title,
+    message: rendered.message,
+    category: rendered.category,
+    priority: rendered.priority,
+    language: rendered.language,
+    image_url: rendered.imageUrl || null,
+    attachment_url: rendered.attachmentUrl || null,
+    action_label: rendered.actionLabel,
+  });
+});
+
+async function resolveSenderLabel(req) {
+  const { data: staff } = await supabase.from('staff_users').select('full_name, email').eq('id', req.user.staff_id).maybeSingle();
+  return staff?.full_name || staff?.email || 'Admin';
+}
+
+async function processDueScheduledCampaigns() {
+  const nowIso = new Date().toISOString();
+  const { data: due } = await supabase
+    .from('notification_campaigns')
+    .select('*')
+    .eq('status', 'scheduled')
+    .lte('scheduled_at', nowIso)
+    .order('scheduled_at', { ascending: true })
+    .limit(10);
+  if (!due?.length) return { processed: 0, sent_total: 0 };
+
+  let sentTotal = 0;
+  for (const camp of due) {
+    const { data: activeFarmers } = await supabase
+      .from('farmers')
+      .select('id, full_name, farmer_code, village, district, membership_level, credit_status, preferred_language, is_active')
+      .eq('is_active', true)
+      .limit(1000);
+    const targets = resolveTargetFarmers(activeFarmers || [], camp.target_scope || 'all', Array.isArray(camp.target_values) ? camp.target_values : []);
+    const eventType = camp.campaign_type === 'offer' ? 'new_offer'
+      : camp.campaign_type === 'seasonal_offer' ? 'seasonal_offer'
+        : camp.campaign_type === 'payment_alert' ? 'payment_alert'
+          : camp.campaign_type === 'manual' ? 'manual_admin'
+            : 'shop_announcement';
+    const summary = await runNotificationCampaign({
+      campaignIdExisting: camp.id,
+      campaignType: camp.campaign_type,
+      title: camp.title,
+      message: camp.message,
+      category: camp.category || 'announcement',
+      eventType,
+      offerId: camp.offer_id || null,
+      productCategory: camp.product_category || '',
+      discountLabel: camp.discount_label || '',
+      validUntil: camp.valid_until || null,
+      imageUrl: camp.image_url || null,
+      attachmentUrl: camp.attachment_url || null,
+      targetType: camp.target_type || null,
+      targetId: camp.target_id || null,
+      targetScope: camp.target_scope || 'all',
+      targetValues: Array.isArray(camp.target_values) ? camp.target_values : [],
+      targetFarmers: targets,
+      languageMode: camp.language_mode || 'preferred',
+      priority: camp.priority || 'normal',
+      createdBy: camp.created_by || null,
+      senderName: camp.sender_name || 'Admin',
+      detailsExtra: { offerTitle: camp.title, description: camp.message },
+    });
+    sentTotal += summary.sent_count;
+  }
+  return { processed: due.length, sent_total: sentTotal };
+}
+
+app.post('/api/admin/notifications/campaigns/process-scheduled', requireAuth, requireRoles('master_admin'), async (req, res) => {
+  const result = await processDueScheduledCampaigns();
+  await logAudit(req, 'NOTIF_SCHEDULED_PROCESSED', 'notification_campaigns', null, result);
+  res.json(result);
+});
+
+app.post('/api/admin/notifications/campaigns', requireAuth, requireRoles('master_admin'), async (req, res) => {
+  const b = req.body || {};
+  const allowedTypes = ['manual', 'offer', 'seasonal_offer', 'announcement', 'payment_alert', 'credit_reminder'];
+  const campaignType = allowedTypes.includes(b.campaign_type) ? b.campaign_type : 'manual';
+  const title = String(b.title || '').trim();
+  const message = String(b.message || '').trim();
+  if (!title || !message) return res.status(400).json({ error: 'Title and message are required.' });
+
+  const targetScope = ['all', 'selected_farmers', 'villages', 'districts', 'groups'].includes(b.target_scope) ? b.target_scope : 'all';
+  const targetValues = Array.isArray(b.target_values) ? b.target_values.map((v) => String(v).trim()).filter(Boolean) : [];
+  const languageMode = ['en', 'ta', 'preferred'].includes(b.language_mode) ? b.language_mode : 'preferred';
+  const priority = normalizePriority(b.priority || (campaignType === 'payment_alert' ? 'high' : 'normal'));
+  const imageUrl = sanitizeHttpsUrl(b.image_url);
+  const attachmentUrl = sanitizeHttpsUrl(b.attachment_url);
+  const targetType = ['bill', 'payment', 'account', 'field_visit', 'offer'].includes(b.target_type) ? b.target_type : null;
+  const targetId = b.target_id ? String(b.target_id).trim().slice(0, 80) : null;
+  const senderName = await resolveSenderLabel(req);
+
+  const { data: activeFarmers, error: fErr } = await supabase
+    .from('farmers')
+    .select('id, full_name, farmer_code, village, district, membership_level, credit_status, preferred_language, is_active')
+    .eq('is_active', true)
+    .limit(1000);
+  if (fErr) return res.status(500).json({ error: fErr.message });
+
+  const targets = resolveTargetFarmers(activeFarmers || [], targetScope, targetValues);
+  if (!targets.length) return res.status(400).json({ error: 'No active farmers matched the selected target audience.' });
+
+  const category = campaignType === 'payment_alert' ? 'payment'
+    : (campaignType === 'offer' || campaignType === 'seasonal_offer') ? 'offer'
+      : campaignType === 'credit_reminder' ? 'credit'
+        : String(b.category || 'announcement');
+
+  // Optional scheduling (ISO timestamp strictly in the future)
+  const scheduledRaw = String(b.scheduled_at || '').trim();
+  if (scheduledRaw) {
+    const parsedDate = new Date(scheduledRaw);
+    if (Number.isNaN(parsedDate.getTime())) {
+      return res.status(400).json({ error: 'Invalid schedule date/time format. Use ISO format e.g. 2026-12-25T09:00:00+05:30.' });
+    }
+    if (parsedDate.getTime() > Date.now() + 30_000) {
+      const { data: schedCamp, error: sErr } = await supabase.from('notification_campaigns').insert({
+        campaign_type: campaignType,
+        title: title.slice(0, 140),
+        message: message.slice(0, 1000),
+        category,
+        product_category: String(b.product_category || '').trim(),
+        discount_label: String(b.discount_label || '').trim(),
+        valid_until: b.valid_until || null,
+        image_url: imageUrl,
+        attachment_url: attachmentUrl,
+        target_type: targetType,
+        target_id: targetId,
+        action_label: campaignType.includes('offer') ? 'View Offer' : 'Open App',
+        target_scope: targetScope,
+        target_values: targetValues,
+        target_count: targets.length,
+        language_mode: languageMode,
+        priority,
+        sender_name: senderName,
+        scheduled_at: parsedDate.toISOString(),
+        status: 'scheduled',
+        idempotency_key: makeCampaignDedupKey('sched'),
+        created_by: req.user.staff_id,
+      }).select().single();
+      if (sErr) return res.status(400).json({ error: sErr.message });
+      await logAudit(req, 'NOTIF_CAMPAIGN_SCHEDULED', 'notification_campaigns', schedCamp.id, {
+        campaignType,
+        targetScope,
+        target_count: targets.length,
+        scheduled_at: parsedDate.toISOString(),
+        languageMode,
+        priority,
+      });
+      return res.status(201).json({
+        campaign: schedCamp,
+        target_count: targets.length,
+        sent_count: 0,
+        failed_count: 0,
+        skipped_count: 0,
+        scheduled: true,
+      });
+    }
+  }
+
+  let createdOfferId = null;
+  if (campaignType === 'offer' || campaignType === 'seasonal_offer') {
+    const discountValue = Math.max(0, Number(b.discount_value || 0));
+    const discountType = b.discount_type === 'percent' ? 'percent' : 'flat';
+    const { data: offerRow } = await supabase.from('farmer_offers').insert({
+      offer_name: title,
+      offer_type: campaignType === 'seasonal_offer' ? 'seasonal' : 'promo',
+      description: message,
+      product_category: String(b.product_category || '').trim(),
+      discount_type: discountType,
+      discount_value: discountValue,
+      valid_from: new Date().toISOString().slice(0, 10),
+      valid_to: b.valid_until || null,
+      image_url: imageUrl,
+      target_scope: targetScope,
+      target_values: targetValues,
+      is_active: true,
+      created_by: req.user.staff_id,
+    }).select('id').single().catch(() => ({ data: null }));
+    createdOfferId = offerRow?.id || null;
+  }
+
+  const eventType = campaignType === 'offer' ? 'new_offer'
+    : campaignType === 'seasonal_offer' ? 'seasonal_offer'
+      : campaignType === 'payment_alert' ? 'payment_alert'
+        : campaignType === 'manual' ? 'manual_admin'
+          : campaignType === 'credit_reminder' ? 'credit_due'
+            : 'shop_announcement';
+
+  const summary = await runNotificationCampaign({
+    campaignType,
+    title,
+    message,
+    category,
+    eventType,
+    offerId: createdOfferId,
+    productCategory: String(b.product_category || '').trim(),
+    discountLabel: String(b.discount_label || '').trim(),
+    validUntil: b.valid_until || null,
+    imageUrl,
+    attachmentUrl,
+    targetType,
+    targetId,
+    targetScope,
+    targetValues,
+    targetFarmers: targets,
+    languageMode,
+    priority,
+    createdBy: req.user.staff_id,
+    senderName,
+    detailsExtra: { offerTitle: title, description: message },
+  });
+
+  await logAudit(req, 'NOTIF_CAMPAIGN_SENT', 'notification_campaigns', summary.campaign?.id || null, {
+    campaignType,
+    targetScope,
+    target_count: summary.target_count,
+    sent_count: summary.sent_count,
+    languageMode,
+    priority,
+    senderName,
+  });
+  res.status(201).json(summary);
+});
+
+app.post('/api/admin/notifications/credit-reminders/run', requireAuth, requireRoles('master_admin'), async (req, res) => {
+  const { data: cfg } = await supabase.from('payment_reminder_settings').select('*').eq('id', 1).maybeSingle();
+  const minDue = Math.max(0, Number(cfg?.min_outstanding_amount ?? 500));
+  const freqDays = Math.max(1, Number(cfg?.frequency_days ?? 7));
+  const shopPhone = cfg?.shop_contact_phone || shopWhatsAppNumber || '';
+  const today = new Date().toISOString().slice(0, 10);
+  const soonIso = new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 10);
+  const bucket = Math.floor(Date.now() / (freqDays * 86_400_000));
+  const senderName = await resolveSenderLabel(req);
+
+  const { data: farmers, error } = await supabase
+    .from('farmers')
+    .select('id, full_name, outstanding_balance, payment_due_date, preferred_language, is_active')
+    .eq('is_active', true)
+    .gt('outstanding_balance', minDue);
+  if (error) return res.status(500).json({ error: error.message });
+
+  let sentCount = 0;
+  let skippedCount = 0;
+  for (const f of farmers || []) {
+    const dueDate = f.payment_due_date || null;
+    const isOverdue = Boolean(dueDate && dueDate < today);
+    const isApproaching = Boolean(dueDate && dueDate >= today && dueDate <= soonIso);
+    const created = await dispatchEventNotification({
+      farmerId: f.id,
+      farmerName: f.full_name || 'Farmer',
+      eventType: 'credit_due',
+      language: f.preferred_language || 'en',
+      sentBy: req.user.staff_id,
+      senderName,
+      details: {
+        farmerId: f.id,
+        outstandingAmount: Number(f.outstanding_balance || 0),
+        dueDate,
+        overdueAmount: isOverdue ? Number(f.outstanding_balance || 0) : 0,
+        approaching: isApproaching,
+        shopContact: shopPhone,
+      },
+      dedupKey: `credit_due_${f.id}_b${bucket}`,
+    });
+    if (created) sentCount += 1;
+    else skippedCount += 1;
+  }
+
+  await supabase.from('payment_reminder_settings').upsert({ id: 1, last_run_at: new Date().toISOString() }).catch(() => {});
+  await logAudit(req, 'CREDIT_REMINDERS_RUN', 'payment_reminder_settings', null, { eligible: (farmers || []).length, sentCount, skippedCount });
+  res.json({ eligible: (farmers || []).length, sent_count: sentCount, skipped_count: skippedCount });
+});
+
+app.post('/api/admin/notifications/statement-available', requireAuth, requireRoles('master_admin', 'branch_manager', 'billing_staff'), async (req, res) => {
+  const b = req.body || {};
+  const farmerId = String(b.farmer_id || '').trim();
+  if (!farmerId) return res.status(400).json({ error: 'farmer_id is required.' });
+  const { data: farmer } = await supabase.from('farmers').select('id, full_name, outstanding_balance, preferred_language').eq('id', farmerId).maybeSingle();
+  if (!farmer) return res.status(404).json({ error: 'Farmer not found.' });
+  const senderName = await resolveSenderLabel(req);
+  const periodLabel = String(b.period_label || new Date().toISOString().slice(0, 7)).trim();
+  const created = await dispatchEventNotification({
+    farmerId: farmer.id,
+    farmerName: farmer.full_name,
+    eventType: 'statement_available',
+    language: farmer.preferred_language || 'en',
+    sentBy: req.user.staff_id,
+    senderName,
+    details: {
+      farmerId: farmer.id,
+      periodLabel,
+      outstandingAmount: Number(farmer.outstanding_balance || 0),
+      attachmentUrl: b.attachment_url || null,
+    },
+    dedupKey: `stmt_ready_${farmer.id}_${periodLabel}`,
+  });
+  res.json({ success: Boolean(created), notification: created });
+});
+
+app.post('/api/admin/notifications/order-ready', requireAuth, requireRoles('master_admin', 'branch_manager', 'billing_staff'), async (req, res) => {
+  const b = req.body || {};
+  const farmerId = String(b.farmer_id || '').trim();
+  const billId = String(b.bill_id || '').trim();
+  if (!farmerId) return res.status(400).json({ error: 'farmer_id is required.' });
+  const { data: farmer } = await supabase.from('farmers').select('id, full_name, preferred_language').eq('id', farmerId).maybeSingle();
+  if (!farmer) return res.status(404).json({ error: 'Farmer not found.' });
+  const { data: biz } = await supabase.from('business_settings').select('notification_contact_phone, phone').eq('id', 1).maybeSingle();
+  const senderName = await resolveSenderLabel(req);
+
+  const created = await dispatchEventNotification({
+    farmerId: farmer.id,
+    farmerName: farmer.full_name,
+    eventType: 'order_ready',
+    language: farmer.preferred_language || 'en',
+    sentBy: req.user.staff_id,
+    senderName,
+    details: {
+      billId,
+      billNumber: String(b.bill_number || '').trim(),
+      shopContact: biz?.notification_contact_phone || biz?.phone || shopWhatsAppNumber || '',
+    },
+    dedupKey: billId ? `order_ready_${billId}` : `order_ready_${farmer.id}_${new Date().toISOString().slice(0, 13)}`,
+  });
+  res.json({ success: Boolean(created), notification: created });
+});
+
+app.get('/api/admin/notifications/logs', requireAuth, requireRoles('master_admin', 'branch_manager'), async (req, res) => {
+  const status = String(req.query.status || '').trim();
+  const limit = Math.min(200, Math.max(10, Number(req.query.limit || 80)));
+  let q = supabase
+    .from('notification_delivery_logs')
+    .select('*, notifications(title, category, event_type, language, sender_name), farmers(full_name, farmer_code)')
+    .order('created_at', { ascending: false })
+    .limit(limit);
+  if (status && status !== 'all') q = q.eq('status', status);
+  const { data, error } = await q;
+  if (error) return res.status(400).json({ error: error.message });
+  res.json({
+    items: (data || []).map((row) => ({
+      ...row,
+      title: row.notifications?.title || '',
+      category: row.notifications?.category || '',
+      language: row.language || row.notifications?.language || 'en',
+      sender_name: row.sender_name || row.notifications?.sender_name || 'System',
+      farmer_name: row.farmers?.full_name || '',
+      farmer_code: row.farmers?.farmer_code || '',
+    })),
+  });
+});
+
+app.post('/api/admin/notifications/logs/:id/retry', requireAuth, requireRoles('master_admin'), async (req, res) => {
+  const { data: logRow } = await supabase
+    .from('notification_delivery_logs')
+    .select('*, notifications(*), push_subscriptions(*)')
+    .eq('id', req.params.id)
+    .maybeSingle();
+  if (!logRow) return res.status(404).json({ error: 'Delivery log not found.' });
+  const notif = logRow.notifications;
+  const sub = logRow.push_subscriptions;
+  if (!notif || !sub || !sub.is_active) {
+    return res.status(400).json({ error: 'Original notification or active device token is unavailable.' });
+  }
+  const fcmRes = await sendFcmMessage({
+    deviceToken: sub.device_token || sub.endpoint,
+    title: notif.title,
+    body: notif.message,
+    eventType: notif.event_type || 'general',
+    priority: notif.priority || 'normal',
+    imageUrl: notif.image_url || null,
+    data: {
+      notification_id: notif.id,
+      category: notif.category || 'general',
+      target_type: notif.target_type || '',
+      target_id: notif.target_id || '',
+      action_label: notif.action_label || '',
+    },
+  });
+  const nowIso = new Date().toISOString();
+  const nextAttempt = Number(logRow.attempt_count || 0) + 1;
+  const newStatus = fcmRes.ok ? 'sent' : (fcmRes.invalidToken ? 'invalid_token' : 'failed');
+  const { data: updated } = await supabase
+    .from('notification_delivery_logs')
+    .update({
+      status: newStatus,
+      attempt_count: nextAttempt,
+      provider_message_id: fcmRes.messageId || logRow.provider_message_id,
+      error_code: fcmRes.ok ? null : (fcmRes.errorCode || 'RETRY_FAILED'),
+      error_message: fcmRes.ok ? null : (fcmRes.errorMessage || 'Retry failed.'),
+      last_attempt_at: nowIso,
+      delivered_at: fcmRes.ok ? nowIso : logRow.delivered_at,
+      next_retry_at: fcmRes.ok || fcmRes.invalidToken || nextAttempt >= 3 ? null : computeNextRetryIso(nextAttempt),
+    })
+    .eq('id', logRow.id)
+    .select()
+    .single();
+  if (fcmRes.invalidToken) {
+    await supabase.from('push_subscriptions').update({ is_active: false, invalidated_reason: fcmRes.errorCode || 'INVALID_TOKEN', updated_at: nowIso }).eq('id', sub.id).catch(() => {});
+  }
+  res.json({ success: fcmRes.ok, log: updated });
+});
+
+// ─── PHASE 3: Automated Credit Reminder Scheduler & Collection Hub ──────────
+let creditSchedulerRunning = false;
+
+async function loadCreditReminderConfig() {
+  const [{ data: settings }, { data: stages, error: stageErr }, { data: biz }] = await Promise.all([
+    supabase.from('payment_reminder_settings').select('*').eq('id', 1).maybeSingle(),
+    supabase.from('credit_reminder_stage_configs').select('*').order('sort_order', { ascending: true }),
+    supabase.from('business_settings').select('notification_contact_phone, phone').eq('id', 1).maybeSingle(),
+  ]);
+  const safeSettings = {
+    is_enabled: settings?.is_enabled ?? true,
+    auto_scheduler_enabled: settings?.auto_scheduler_enabled ?? true,
+    quiet_hours_start: Number(settings?.quiet_hours_start ?? 21),
+    quiet_hours_end: Number(settings?.quiet_hours_end ?? 8),
+    timezone: String(settings?.timezone || 'Asia/Kolkata'),
+    default_due_days: Number(settings?.default_due_days ?? 30),
+    max_reminders_per_week: Number(settings?.max_reminders_per_week ?? 3),
+    min_hours_between_reminders: Number(settings?.min_hours_between_reminders ?? 24),
+    last_run_at: settings?.last_run_at || null,
+  };
+  const safeStages = (!stageErr && Array.isArray(stages) && stages.length)
+    ? stages
+    : DEFAULT_REMINDER_STAGES;
+  const shopContact = String(biz?.notification_contact_phone || biz?.phone || shopWhatsAppNumber || '');
+  return { settings: safeSettings, stages: safeStages, shopContact };
+}
+
+async function syncBillReminderSchedules(billId) {
+  if (!supabase || !billId) return;
+  try {
+    const [{ data: bill }, { settings, stages }] = await Promise.all([
+      supabase.from('bills').select('id, farmer_id, bill_number, bill_date, due_date, total_amount, amount_paid, balance_due, is_cancelled, farmers(credit_due_period_days)').eq('id', billId).maybeSingle(),
+      loadCreditReminderConfig(),
+    ]);
+    const nowIso = new Date().toISOString();
+    const balanceDue = Math.round(Number(bill?.balance_due || 0) * 100) / 100;
+    if (!bill || bill.is_cancelled || balanceDue <= 0.01) {
+      await supabase
+        .from('credit_reminder_schedules')
+        .update({ status: 'cancelled_paid', expected_due_amount: 0, last_error: bill?.is_cancelled ? 'Bill cancelled' : 'Bill paid in full', updated_at: nowIso })
+        .eq('bill_id', billId)
+        .in('status', ['pending', 'failed', 'paused'])
+        .catch(() => {});
+      return;
+    }
+
+    const planned = planBillSchedules({ bill, stages, fallbackDueDays: settings.default_due_days });
+    if (planned.length) {
+      await supabase
+        .from('credit_reminder_schedules')
+        .upsert(planned, { onConflict: 'dedup_key', ignoreDuplicates: true })
+        .catch(() => {});
+      // Update pending/failed/paused rows with current balance after partial payments
+      await supabase
+        .from('credit_reminder_schedules')
+        .update({ expected_due_amount: balanceDue, due_date: planned[0].due_date, updated_at: nowIso })
+        .eq('bill_id', billId)
+        .in('status', ['pending', 'failed', 'paused'])
+        .catch(() => {});
+    }
+  } catch (_err) {
+    // Keep billing/payment mutations resilient even if Phase 3 migration is not applied yet
+  }
+}
+
+async function syncFarmerBillReminderSchedules(farmerId) {
+  if (!supabase || !farmerId) return;
+  try {
+    const { data: bills } = await supabase
+      .from('bills')
+      .select('id')
+      .eq('farmer_id', farmerId)
+      .order('bill_date', { ascending: false })
+      .limit(50);
+    for (const b of bills || []) {
+      await syncBillReminderSchedules(b.id);
+    }
+  } catch (_err) { /* ignore */ }
+}
+
+async function runAutomatedCreditReminderScheduler({ triggerSource = 'auto_cron', force = false, triggeredBy = null } = {}) {
+  if (!supabase) return { skipped: true, reason: 'Database not configured' };
+  if (creditSchedulerRunning) return { skipped: true, reason: 'Scheduler run already in progress' };
+  creditSchedulerRunning = true;
+
+  let evaluatedCount = 0;
+  let sentCount = 0;
+  let skippedCount = 0;
+  let cancelledPaidCount = 0;
+  let failedCount = 0;
+  let errorMessage = null;
+  let quietSkipped = false;
+
+  const { settings, stages, shopContact } = await loadCreditReminderConfig();
+  const ist = getIstDateParts(new Date(), settings.timezone);
+
+  try {
+    if (triggerSource === 'auto_cron' && (!settings.is_enabled || !settings.auto_scheduler_enabled)) {
+      return { skipped: true, reason: 'Auto scheduler disabled by admin', ist };
+    }
+    if (!force && isWithinQuietHours(ist.hour, settings.quiet_hours_start, settings.quiet_hours_end)) {
+      quietSkipped = true;
+      await supabase.from('credit_reminder_execution_logs').insert({
+        trigger_source: triggerSource,
+        timezone: ist.timeZone,
+        run_date_ist: ist.dateIso,
+        run_hour_ist: ist.hour,
+        quiet_hours_skipped: true,
+        triggered_by: triggeredBy || null,
+      }).catch(() => {});
+      return { quiet_hours_skipped: true, ist, sent_count: 0, skipped_count: 0, failed_count: 0, cancelled_paid_count: 0 };
+    }
+
+    // 1. Seed missing schedule rows for all active unpaid bills
+    const { data: unpaidBills } = await supabase
+      .from('bills')
+      .select('id, farmer_id, bill_number, bill_date, due_date, total_amount, amount_paid, balance_due, is_cancelled, farmers(full_name, mobile_number, preferred_language, credit_due_period_days, reminders_paused, reminders_paused_reason, outstanding_balance)')
+      .eq('is_cancelled', false)
+      .gt('balance_due', 0.01)
+      .limit(500);
+
+    const billById = new Map();
+    const plannedBatch = [];
+    for (const b of unpaidBills || []) {
+      billById.set(b.id, b);
+      plannedBatch.push(...planBillSchedules({ bill: b, stages, fallbackDueDays: settings.default_due_days }));
+    }
+    if (plannedBatch.length) {
+      await supabase
+        .from('credit_reminder_schedules')
+        .upsert(plannedBatch, { onConflict: 'dedup_key', ignoreDuplicates: true })
+        .catch(() => {});
+    }
+
+    const stageMap = new Map(stages.map((s) => [s.stage_key, s]));
+
+    // 2. Fetch due pending/failed schedules
+    const { data: dueSchedules, error: schedErr } = await supabase
+      .from('credit_reminder_schedules')
+      .select('*')
+      .in('status', ['pending', 'failed'])
+      .lt('attempt_count', 3)
+      .lte('scheduled_for_date', ist.dateIso)
+      .order('scheduled_for_date', { ascending: true })
+      .limit(200);
+
+    if (schedErr) {
+      errorMessage = schedErr.message;
+    } else {
+      const weekAgoIso = new Date(Date.now() - 7 * 86_400_000).toISOString();
+      const { data: recentSent } = await supabase
+        .from('credit_reminder_schedules')
+        .select('farmer_id, executed_at')
+        .eq('status', 'sent')
+        .gte('executed_at', weekAgoIso);
+
+      const sentByFarmerWeek = new Map();
+      const latestSentMsByFarmer = new Map();
+      for (const r of recentSent || []) {
+        sentByFarmerWeek.set(r.farmer_id, (sentByFarmerWeek.get(r.farmer_id) || 0) + 1);
+        const ms = new Date(r.executed_at || 0).getTime();
+        if (ms > (latestSentMsByFarmer.get(r.farmer_id) || 0)) latestSentMsByFarmer.set(r.farmer_id, ms);
+      }
+
+      const nowIso = new Date().toISOString();
+      const minGapMs = Math.max(0, settings.min_hours_between_reminders) * 3_600_000;
+
+      for (const sched of dueSchedules || []) {
+        evaluatedCount += 1;
+        let bill = billById.get(sched.bill_id);
+        if (!bill) {
+          const { data: fetched } = await supabase
+            .from('bills')
+            .select('id, farmer_id, bill_number, bill_date, due_date, total_amount, amount_paid, balance_due, is_cancelled, farmers(full_name, mobile_number, preferred_language, credit_due_period_days, reminders_paused, reminders_paused_reason, outstanding_balance)')
+            .eq('id', sched.bill_id)
+            .maybeSingle();
+          bill = fetched;
+        }
+        const dueAmt = Math.round(Number(bill?.balance_due || 0) * 100) / 100;
+        if (!bill || bill.is_cancelled || dueAmt <= 0.01) {
+          cancelledPaidCount += 1;
+          await supabase.from('credit_reminder_schedules').update({
+            status: 'cancelled_paid',
+            expected_due_amount: 0,
+            last_error: bill?.is_cancelled ? 'Bill cancelled' : 'Bill paid in full',
+            executed_at: nowIso,
+          }).eq('id', sched.id).catch(() => {});
+          continue;
+        }
+
+        const stageCfg = stageMap.get(sched.stage_key);
+        if (!stageCfg || !stageCfg.is_enabled) {
+          skippedCount += 1;
+          await supabase.from('credit_reminder_schedules').update({
+            status: 'skipped',
+            last_error: 'Reminder stage disabled by admin',
+            executed_at: nowIso,
+          }).eq('id', sched.id).catch(() => {});
+          continue;
+        }
+
+        const farmer = bill.farmers || {};
+        if (farmer.reminders_paused) {
+          skippedCount += 1;
+          await supabase.from('credit_reminder_schedules').update({
+            status: 'paused',
+            last_error: farmer.reminders_paused_reason || 'Reminders paused for farmer',
+            executed_at: nowIso,
+          }).eq('id', sched.id).catch(() => {});
+          continue;
+        }
+
+        // Enforce weekly cap and minimum spacing between reminders unless manually forced
+        const sentCountWeek = sentByFarmerWeek.get(sched.farmer_id) || 0;
+        const lastMs = latestSentMsByFarmer.get(sched.farmer_id) || 0;
+        if (!force && (sentCountWeek >= settings.max_reminders_per_week || (minGapMs > 0 && lastMs > 0 && Date.now() - lastMs < minGapMs))) {
+          skippedCount += 1;
+          continue;
+        }
+
+        const dueDate = computeBillDueDate(bill, settings.default_due_days);
+        const daysFromDue = computeDaysFromDue(dueDate, ist.dateIso);
+        const eventType = daysFromDue > 0 ? 'credit_overdue' : 'credit_due';
+        const prefCheck = await isFarmerPrefAllowed(sched.farmer_id, eventType);
+        if (!prefCheck.allowed) {
+          skippedCount += 1;
+          await supabase.from('credit_reminder_schedules').update({
+            status: 'skipped',
+            last_error: 'Farmer turned off credit reminder notifications',
+            executed_at: nowIso,
+          }).eq('id', sched.id).catch(() => {});
+          continue;
+        }
+
+        const lang = resolveFarmerLanguage('preferred', farmer.preferred_language || 'en');
+        const copy = buildCreditReminderCopy({
+          stageConfig: stageCfg,
+          farmerName: farmer.full_name || 'Farmer',
+          billNumber: bill.bill_number || sched.bill_number || '',
+          dueAmount: dueAmt,
+          overdueAmount: daysFromDue > 0 ? dueAmt : 0,
+          dueDate,
+          daysFromDue,
+          shopContact,
+          language: lang,
+        });
+
+        try {
+          const notif = await createNotificationDeduped({
+            farmerId: sched.farmer_id,
+            title: copy.title,
+            message: copy.message,
+            category: 'credit',
+            eventType,
+            dedupKey: sched.dedup_key,
+            targetType: 'bill',
+            targetId: bill.id,
+            actionLabel: copy.actionLabel,
+            priority: copy.priority,
+            language: copy.language,
+            sentBy: triggeredBy || null,
+            senderName: 'Sri Kumaran Agro Service',
+            sendPush: Boolean(stageCfg.push_enabled),
+            metadata: {
+              bill_id: bill.id,
+              bill_number: bill.bill_number || '',
+              due_date: dueDate,
+              due_amount: dueAmt,
+              days_from_due: daysFromDue,
+              stage_key: sched.stage_key,
+            },
+          });
+
+          if (notif) {
+            sentCount += 1;
+            sentByFarmerWeek.set(sched.farmer_id, sentCountWeek + 1);
+            latestSentMsByFarmer.set(sched.farmer_id, Date.now());
+            await supabase.from('credit_reminder_schedules').update({
+              status: 'sent',
+              expected_due_amount: dueAmt,
+              due_date: dueDate,
+              notification_id: notif.id,
+              language: copy.language,
+              attempt_count: Number(sched.attempt_count || 0) + 1,
+              last_error: null,
+              executed_at: nowIso,
+            }).eq('id', sched.id).catch(() => {});
+            // Phase 4: Also dispatch approved WhatsApp credit reminder template (deduped, consent-gated)
+            void sendWhatsAppCreditReminder({
+              farmer: { id: sched.farmer_id, ...farmer },
+              bill,
+              dueAmount: dueAmt,
+              dueDate,
+              stageKey: sched.stage_key,
+              staffId: triggeredBy || null,
+              forceQuietHours: force,
+            }).catch(() => {});
+          } else {
+            // Check if already deduped in notifications table
+            const { data: dupNotif } = await supabase.from('notifications').select('id').eq('dedup_key', sched.dedup_key).maybeSingle();
+            if (dupNotif?.id) {
+              skippedCount += 1;
+              await supabase.from('credit_reminder_schedules').update({
+                status: 'sent',
+                notification_id: dupNotif.id,
+                last_error: null,
+                executed_at: nowIso,
+              }).eq('id', sched.id).catch(() => {});
+            } else {
+              skippedCount += 1;
+              await supabase.from('credit_reminder_schedules').update({
+                status: 'skipped',
+                last_error: 'Category or farmer preference disabled',
+                executed_at: nowIso,
+              }).eq('id', sched.id).catch(() => {});
+            }
+          }
+        } catch (err) {
+          failedCount += 1;
+          await supabase.from('credit_reminder_schedules').update({
+            status: 'failed',
+            attempt_count: Number(sched.attempt_count || 0) + 1,
+            last_error: String(err?.message || 'Send failed').slice(0, 240),
+            executed_at: nowIso,
+          }).eq('id', sched.id).catch(() => {});
+        }
+      }
+    }
+
+    await supabase.from('payment_reminder_settings').upsert({ id: 1, last_run_at: new Date().toISOString() }).catch(() => {});
+    await supabase.from('credit_reminder_execution_logs').insert({
+      trigger_source: triggerSource,
+      timezone: ist.timeZone,
+      run_date_ist: ist.dateIso,
+      run_hour_ist: ist.hour,
+      quiet_hours_skipped: false,
+      evaluated_count: evaluatedCount,
+      sent_count: sentCount,
+      skipped_count: skippedCount,
+      cancelled_paid_count: cancelledPaidCount,
+      failed_count: failedCount,
+      error_message: errorMessage,
+      triggered_by: triggeredBy || null,
+    }).catch(() => {});
+
+    return {
+      ist,
+      quiet_hours_skipped: quietSkipped,
+      evaluated_count: evaluatedCount,
+      sent_count: sentCount,
+      skipped_count: skippedCount,
+      cancelled_paid_count: cancelledPaidCount,
+      failed_count: failedCount,
+      error: errorMessage,
+    };
+  } finally {
+    creditSchedulerRunning = false;
+  }
+}
+
+app.get('/api/admin/credit-collection/dashboard', requireAuth, requireRoles('master_admin', 'branch_manager', 'collection_staff'), async (req, res) => {
+  try {
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const { settings, stages } = await loadCreditReminderConfig();
+    const ist = getIstDateParts(new Date(), settings.timezone);
+
+    const [{ data: farmers }, { data: bills }, { data: payments }, { data: schedules }, { data: execLogs }, { data: failedLogs }] = await Promise.all([
+      supabase.from('farmers').select('id, full_name, farmer_code, mobile_number, village, district, preferred_language, reminders_paused, reminders_paused_reason, outstanding_balance'),
+      supabase.from('bills').select('id, farmer_id, bill_number, bill_date, due_date, total_amount, amount_paid, balance_due, is_cancelled').eq('is_cancelled', false).gt('balance_due', 0.01),
+      supabase.from('payments').select('amount_paid, payment_date, created_at, status'),
+      supabase.from('credit_reminder_schedules').select('*, farmers(full_name, farmer_code, mobile_number, village, district)').order('updated_at', { ascending: false }).limit(120),
+      supabase.from('credit_reminder_execution_logs').select('*').order('executed_at', { ascending: false }).limit(25),
+      supabase.from('credit_reminder_schedules').select('*, farmers(full_name, farmer_code, mobile_number, village, district)').eq('status', 'failed').order('updated_at', { ascending: false }).limit(50),
+    ]);
+
+    const validPayments = (payments || []).filter((p) => !['cancelled', 'failed'].includes(String(p.status || '').toLowerCase()));
+    const summary = computeCreditCollectionSummary({
+      farmers: farmers || [],
+      bills: bills || [],
+      payments: validPayments,
+      todayIst: ist.dateIso,
+      fallbackDueDays: settings.default_due_days,
+    });
+
+    const filteredBills = q
+      ? summary.pending_bills.filter((b) =>
+          [b.farmer_name, b.farmer_code, b.mobile_number, b.village, b.district, b.bill_number]
+            .some((v) => String(v || '').toLowerCase().includes(q)),
+        )
+      : summary.pending_bills;
+
+    const mapSched = (s) => ({
+      ...s,
+      farmer_name: s.farmers?.full_name || 'Farmer',
+      farmer_code: s.farmers?.farmer_code || '',
+      mobile_number: s.farmers?.mobile_number || '',
+      village: s.farmers?.village || '',
+      district: s.farmers?.district || '',
+    });
+
+    res.json({
+      ...summary,
+      pending_bills: filteredBills,
+      quiet_hours_active: isWithinQuietHours(ist.hour, settings.quiet_hours_start, settings.quiet_hours_end),
+      settings,
+      stages,
+      recent_schedules: (schedules || []).map(mapSched),
+      failed_schedules: (failedLogs || []).map(mapSched),
+      execution_logs: execLogs || [],
+    });
+  } catch (err) {
+    res.status(500).json({ error: err?.message || 'Failed to load credit collection dashboard.' });
+  }
+});
+
+app.put('/api/admin/credit-collection/stages/:stageKey', requireAuth, requireRoles('master_admin'), async (req, res) => {
+  const stageKey = String(req.params.stageKey || '').trim();
+  const allowedKeys = DEFAULT_REMINDER_STAGES.map((s) => s.stage_key);
+  if (!allowedKeys.includes(stageKey)) {
+    return res.status(400).json({ error: 'Invalid reminder stage key.' });
+  }
+  const b = req.body || {};
+  const dayOffset = Number(b.day_offset);
+  if (!Number.isFinite(dayOffset) || dayOffset < -30 || dayOffset > 365) {
+    return res.status(400).json({ error: 'day_offset must be between -30 and 365.' });
+  }
+  const update = {
+    day_offset: Math.round(dayOffset),
+    is_enabled: Boolean(b.is_enabled),
+    push_enabled: Boolean(b.push_enabled),
+    priority: normalizePriority(b.priority || 'normal'),
+    updated_by: req.user.staff_id || null,
+    updated_at: new Date().toISOString(),
+  };
+  if (b.title_en) update.title_en = String(b.title_en).trim().slice(0, 100);
+  if (b.title_ta) update.title_ta = String(b.title_ta).trim().slice(0, 100);
+
+  const { data, error } = await supabase
+    .from('credit_reminder_stage_configs')
+    .update(update)
+    .eq('stage_key', stageKey)
+    .select()
+    .single();
+  if (error) return res.status(400).json({ error: error.message });
+  await logAudit(req, 'CREDIT_STAGE_UPDATED', 'credit_reminder_stage_configs', stageKey, update);
+  res.json({ stage: data });
+});
+
+app.put('/api/admin/credit-collection/quiet-hours', requireAuth, requireRoles('master_admin'), async (req, res) => {
+  const b = req.body || {};
+  const start = Number(b.quiet_hours_start ?? 21);
+  const end = Number(b.quiet_hours_end ?? 8);
+  const defaultDueDays = Number(b.default_due_days ?? 30);
+  const maxPerWeek = Number(b.max_reminders_per_week ?? 3);
+  const minHours = Number(b.min_hours_between_reminders ?? 24);
+  if (!Number.isInteger(start) || start < 0 || start > 23 || !Number.isInteger(end) || end < 0 || end > 23) {
+    return res.status(400).json({ error: 'Quiet hours start and end must be integers between 0 and 23.' });
+  }
+  if (!Number.isFinite(defaultDueDays) || defaultDueDays < 1 || defaultDueDays > 365) {
+    return res.status(400).json({ error: 'default_due_days must be between 1 and 365.' });
+  }
+  if (!Number.isFinite(maxPerWeek) || maxPerWeek < 1 || maxPerWeek > 14) {
+    return res.status(400).json({ error: 'max_reminders_per_week must be between 1 and 14.' });
+  }
+
+  const payload = {
+    id: 1,
+    is_enabled: b.is_enabled !== undefined ? Boolean(b.is_enabled) : true,
+    auto_scheduler_enabled: b.auto_scheduler_enabled !== undefined ? Boolean(b.auto_scheduler_enabled) : true,
+    quiet_hours_start: start,
+    quiet_hours_end: end,
+    timezone: 'Asia/Kolkata',
+    default_due_days: Math.round(defaultDueDays),
+    max_reminders_per_week: Math.round(maxPerWeek),
+    min_hours_between_reminders: Math.max(0, Math.min(168, Math.round(minHours))),
+  };
+  const { data, error } = await supabase
+    .from('payment_reminder_settings')
+    .upsert(payload)
+    .select()
+    .single();
+  if (error) return res.status(400).json({ error: error.message });
+  await logAudit(req, 'CREDIT_QUIET_HOURS_UPDATED', 'payment_reminder_settings', null, payload);
+  res.json({ settings: data });
+});
+
+app.patch('/api/admin/credit-collection/farmers/:id/pause', requireAuth, requireRoles('master_admin', 'branch_manager'), async (req, res) => {
+  const farmerId = String(req.params.id || '').trim();
+  const paused = Boolean(req.body?.paused);
+  const reason = String(req.body?.reason || '').trim().slice(0, 200);
+  const nowIso = new Date().toISOString();
+
+  const { data, error } = await supabase
+    .from('farmers')
+    .update({
+      reminders_paused: paused,
+      reminders_paused_reason: paused ? (reason || 'Paused by admin') : null,
+      reminders_paused_at: paused ? nowIso : null,
+      reminders_paused_by: paused ? (req.user.staff_id || null) : null,
+    })
+    .eq('id', farmerId)
+    .select('id, full_name, reminders_paused, reminders_paused_reason')
+    .single();
+  if (error) return res.status(400).json({ error: error.message });
+  await logAudit(req, paused ? 'FARMER_REMINDERS_PAUSED' : 'FARMER_REMINDERS_RESUMED', 'farmers', farmerId, { reason });
+  res.json({ farmer: data });
+});
+
+app.post('/api/admin/credit-collection/run-scheduler', requireAuth, requireRoles('master_admin'), async (req, res) => {
+  const force = Boolean(req.body?.force);
+  const result = await runAutomatedCreditReminderScheduler({
+    triggerSource: force ? 'manual_force' : 'manual',
+    force,
+    triggeredBy: req.user.staff_id || null,
+  });
+  await logAudit(req, 'CREDIT_SCHEDULER_EXECUTED', 'credit_reminder_execution_logs', null, result);
+  res.json(result);
+});
+
+app.post('/api/admin/credit-collection/schedules/:id/retry', requireAuth, requireRoles('master_admin'), async (req, res) => {
+  const schedId = String(req.params.id || '').trim();
+  const { data: sched } = await supabase
+    .from('credit_reminder_schedules')
+    .select('*')
+    .eq('id', schedId)
+    .maybeSingle();
+  if (!sched) return res.status(404).json({ error: 'Reminder schedule record not found.' });
+
+  const { data: bill } = await supabase
+    .from('bills')
+    .select('id, farmer_id, bill_number, bill_date, due_date, total_amount, amount_paid, balance_due, is_cancelled, farmers(full_name, preferred_language, credit_due_period_days, reminders_paused)')
+    .eq('id', sched.bill_id)
+    .maybeSingle();
+  const nowIso = new Date().toISOString();
+  const dueAmt = Math.round(Number(bill?.balance_due || 0) * 100) / 100;
+  if (!bill || bill.is_cancelled || dueAmt <= 0.01) {
+    await supabase.from('credit_reminder_schedules').update({ status: 'cancelled_paid', expected_due_amount: 0, last_error: 'Bill already settled', executed_at: nowIso }).eq('id', sched.id);
+    return res.json({ success: false, status: 'cancelled_paid', message: 'Bill is already paid or cancelled.' });
+  }
+
+  const { settings, stages, shopContact } = await loadCreditReminderConfig();
+  const stageCfg = stages.find((s) => s.stage_key === sched.stage_key) || DEFAULT_REMINDER_STAGES[0];
+  const ist = getIstDateParts(new Date(), settings.timezone);
+  const dueDate = computeBillDueDate(bill, settings.default_due_days);
+  const daysFromDue = computeDaysFromDue(dueDate, ist.dateIso);
+  const lang = resolveFarmerLanguage('preferred', bill.farmers?.preferred_language || 'en');
+  const copy = buildCreditReminderCopy({
+    stageConfig: stageCfg,
+    farmerName: bill.farmers?.full_name || 'Farmer',
+    billNumber: bill.bill_number || sched.bill_number || '',
+    dueAmount: dueAmt,
+    overdueAmount: daysFromDue > 0 ? dueAmt : 0,
+    dueDate,
+    daysFromDue,
+    shopContact,
+    language: lang,
+  });
+
+  try {
+    const notif = await createNotificationDeduped({
+      farmerId: sched.farmer_id,
+      title: copy.title,
+      message: copy.message,
+      category: 'credit',
+      eventType: daysFromDue > 0 ? 'credit_overdue' : 'credit_due',
+      dedupKey: `${sched.dedup_key}_retry_${Date.now()}`,
+      targetType: 'bill',
+      targetId: bill.id,
+      actionLabel: copy.actionLabel,
+      priority: copy.priority,
+      language: copy.language,
+      sentBy: req.user.staff_id || null,
+      senderName: 'Sri Kumaran Agro Service',
+      sendPush: Boolean(stageCfg.push_enabled),
+    });
+    const nextStatus = notif ? 'sent' : 'skipped';
+    const { data: updated } = await supabase
+      .from('credit_reminder_schedules')
+      .update({
+        status: nextStatus,
+        expected_due_amount: dueAmt,
+        notification_id: notif?.id || sched.notification_id,
+        attempt_count: Number(sched.attempt_count || 0) + 1,
+        last_error: notif ? null : 'Blocked by category or farmer notification preference',
+        executed_at: nowIso,
+      })
+      .eq('id', sched.id)
+      .select()
+      .single();
+    res.json({ success: Boolean(notif), schedule: updated });
+  } catch (err) {
+    await supabase.from('credit_reminder_schedules').update({
+      status: 'failed',
+      attempt_count: Number(sched.attempt_count || 0) + 1,
+      last_error: String(err?.message || 'Retry failed').slice(0, 240),
+      executed_at: nowIso,
+    }).eq('id', sched.id);
+    res.status(500).json({ error: err?.message || 'Retry failed.' });
+  }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// PHASE 5 — FARMER DIGITAL PASSBOOK, BILL-WISE DETAILS, VERIFICATION & ADMIN
+// ═══════════════════════════════════════════════════════════════════════════
+
+async function loadRealPassbookPayload({
+  farmerId,
+  mode = 'all',
+  from = null,
+  to = null,
+  sortOrder = 'asc',
+  includeCorrections = false,
+}) {
+  const [
+    { data: farmer },
+    { data: allLedger },
+    { data: bills },
+    { data: payments },
+    { data: biz },
+    corrRes,
+  ] = await Promise.all([
+    supabase
+      .from('farmers')
+      .select('id, farmer_code, full_name, mobile_number, village, district, opening_balance, total_purchase, total_paid, outstanding_balance, credit_limit, payment_due_date, is_active')
+      .eq('id', farmerId)
+      .maybeSingle(),
+    supabase
+      .from('account_ledger')
+      .select('*')
+      .eq('farmer_id', farmerId)
+      .order('txn_date', { ascending: true })
+      .order('created_at', { ascending: true }),
+    supabase
+      .from('bills')
+      .select('id, bill_number, bill_date, due_date, total_amount, amount_paid, balance_due, status, is_cancelled')
+      .eq('farmer_id', farmerId)
+      .order('bill_date', { ascending: true }),
+    supabase
+      .from('payments')
+      .select('id, receipt_number, payment_date, amount_paid, payment_mode, status, reference_note')
+      .eq('farmer_id', farmerId)
+      .order('payment_date', { ascending: true }),
+    supabase
+      .from('business_settings')
+      .select('business_name, address, phone')
+      .eq('id', 1)
+      .maybeSingle(),
+    includeCorrections
+      ? supabase
+          .from('account_correction_requests')
+          .select('id, request_code, bill_id, payment_id, ledger_entry_id, reference_number, request_type, description, status, admin_notes, created_at, reviewed_at')
+          .eq('farmer_id', farmerId)
+          .order('created_at', { ascending: false })
+          .limit(30)
+      : Promise.resolve({ data: [], error: null }),
+  ]);
+  if (!farmer) return null;
+
+  const computed = computePassbookLedger({
+    farmer,
+    ledgerRows: allLedger || [],
+    bills: bills || [],
+    payments: payments || [],
+    from,
+    to,
+    statementMode: mode,
+    sortOrder,
+  });
+
+  const correctionRequests = (!corrRes?.error && Array.isArray(corrRes?.data)) ? corrRes.data : [];
+
+  return {
+    ...computed,
+    business_name: biz?.business_name || 'SRI KUMARAN AGRO SERVICE',
+    business_phone: biz?.phone || '',
+    business_address: biz?.address || '',
+    correction_requests: correctionRequests,
+  };
+}
+
+// Farmer PDF statement download (real Supabase data, zero mock)
+app.get('/api/farmer/passbook/statement.pdf', requireAuth, requireRoles('farmer'), async (req, res) => {
+  try {
+    if (!supabase) return res.status(503).json({ error: 'Database not configured' });
+    const range = resolveStatementRange({
+      mode: req.query.mode || 'all',
+      from: req.query.from,
+      to: req.query.to,
+    });
+    const payload = await loadRealPassbookPayload({
+      farmerId: req.user.farmer_id,
+      mode: range.mode,
+      from: range.from,
+      to: range.to,
+      sortOrder: 'asc',
+    });
+    if (!payload) return res.status(404).json({ error: 'Farmer account not found.' });
+
+    const pdf = buildPassbookPdfBuffer({
+      passbook: payload,
+      business: {
+        business_name: payload.business_name,
+        phone: payload.business_phone,
+        address: payload.business_address,
+      },
+      statementLabel: range.label,
+    });
+    const filename = `SKAS_Passbook_${String(payload.farmer_code || 'Account').replace(/[^A-Za-z0-9_-]/g, '_')}_${range.mode}.pdf`;
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(pdf);
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Failed to generate PDF statement.' });
+  }
+});
+
+// Farmer bill-wise detail (strictly enforces farmer ownership)
+app.get('/api/farmer/bills/:id/detail', requireAuth, requireRoles('farmer'), async (req, res) => {
+  try {
+    if (!supabase) return res.status(503).json({ error: 'Database not configured' });
+    const billId = String(req.params.id || '').trim();
+    const { data: bill, error: billErr } = await supabase
+      .from('bills')
+      .select('*, bill_items(*)')
+      .eq('id', billId)
+      .maybeSingle();
+    if (billErr || !bill) return res.status(404).json({ error: 'Bill not found.' });
+    if (bill.farmer_id !== req.user.farmer_id) {
+      return res.status(403).json({ error: 'Access denied to this bill.' });
+    }
+
+    const { data: allocations } = await supabase
+      .from('payment_allocations')
+      .select('payment_id, allocated_amount')
+      .eq('bill_id', bill.id);
+    const paymentIds = [...new Set((allocations || []).map((a) => a.payment_id).filter(Boolean))];
+    let paymentsById = new Map();
+    if (paymentIds.length > 0) {
+      const { data: payRows } = await supabase
+        .from('payments')
+        .select('id, receipt_number, payment_date, payment_mode, amount_paid, status, reference_note')
+        .in('id', paymentIds);
+      paymentsById = new Map((payRows || []).map((p) => [p.id, p]));
+    }
+
+    const detail = buildBillDetail({
+      bill,
+      items: bill.bill_items || [],
+      allocations: allocations || [],
+      paymentsById,
+    });
+    res.json(detail);
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Failed to load bill details.' });
+  }
+});
+
+// Farmer account correction / verification requests (read-only dispute filing)
+app.get('/api/farmer/correction-requests', requireAuth, requireRoles('farmer'), async (req, res) => {
+  try {
+    if (!supabase) return res.status(503).json({ error: 'Database not configured' });
+    const { data, error } = await supabase
+      .from('account_correction_requests')
+      .select('id, request_code, bill_id, payment_id, ledger_entry_id, reference_number, request_type, description, status, admin_notes, created_at, reviewed_at')
+      .eq('farmer_id', req.user.farmer_id)
+      .order('created_at', { ascending: false })
+      .limit(50);
+    if (error) {
+      if (String(error.message || '').includes('does not exist')) {
+        return res.json({ items: [], migration_pending: true });
+      }
+      return res.status(500).json({ error: error.message });
+    }
+    res.json({ items: data || [], migration_pending: false });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Failed to load correction requests.' });
+  }
+});
+
+app.post('/api/farmer/correction-requests', requireAuth, requireRoles('farmer'), async (req, res) => {
+  try {
+    if (!supabase) return res.status(503).json({ error: 'Database not configured' });
+    const farmerId = req.user.farmer_id;
+    const allowedTypes = new Set(['bill_mismatch', 'payment_missing', 'balance_check', 'wrong_entry', 'other']);
+    const requestType = allowedTypes.has(String(req.body?.request_type || '').trim())
+      ? String(req.body.request_type).trim()
+      : 'balance_check';
+    const description = String(req.body?.description || '').trim();
+    const referenceNumber = String(req.body?.reference_number || '').trim().slice(0, 64) || null;
+    const billId = req.body?.bill_id || null;
+    const paymentId = req.body?.payment_id || null;
+    const ledgerEntryId = req.body?.ledger_entry_id || null;
+
+    if (description.length < 5) {
+      return res.status(400).json({ error: 'Please describe the issue or verification request (min 5 characters).' });
+    }
+    // Verify farmer owns any referenced records
+    if (billId) {
+      const { data: b } = await supabase.from('bills').select('farmer_id').eq('id', billId).maybeSingle();
+      if (!b || b.farmer_id !== farmerId) return res.status(403).json({ error: 'Referenced bill does not belong to your account.' });
+    }
+    if (paymentId) {
+      const { data: p } = await supabase.from('payments').select('farmer_id').eq('id', paymentId).maybeSingle();
+      if (!p || p.farmer_id !== farmerId) return res.status(403).json({ error: 'Referenced payment does not belong to your account.' });
+    }
+
+    const requestCode = `CRQ-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const { data, error } = await supabase
+      .from('account_correction_requests')
+      .insert({
+        request_code: requestCode,
+        farmer_id: farmerId,
+        bill_id: billId,
+        payment_id: paymentId,
+        ledger_entry_id: ledgerEntryId,
+        reference_number: referenceNumber,
+        request_type: requestType,
+        description: description.slice(0, 800),
+        status: 'open',
+      })
+      .select()
+      .single();
+    if (error) return res.status(500).json({ error: error.message });
+
+    await supabase.from('audit_logs').insert({
+      actor_role: 'farmer',
+      actor_id: farmerId,
+      action: 'FARMER_CORRECTION_REQUEST',
+      entity_type: 'account_correction_requests',
+      entity_id: data.id,
+      details: { request_code: requestCode, request_type: requestType, reference_number: referenceNumber },
+    });
+
+    res.status(201).json({ request: data });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Failed to submit correction request.' });
+  }
+});
+
+// Admin Digital Passbook Control (role-gated)
+app.get('/api/admin/passbook/:farmerId', requireAuth, requireRoles('master_admin', 'branch_manager', 'billing_staff', 'collection_staff'), async (req, res) => {
+  try {
+    if (!supabase) return res.status(503).json({ error: 'Database not configured' });
+    const range = resolveStatementRange({
+      mode: req.query.mode || 'all',
+      from: req.query.from,
+      to: req.query.to,
+    });
+    const sortOrder = String(req.query.sort || 'asc').toLowerCase() === 'desc' ? 'desc' : 'asc';
+    const payload = await loadRealPassbookPayload({
+      farmerId: String(req.params.farmerId || '').trim(),
+      mode: range.mode,
+      from: range.from,
+      to: range.to,
+      sortOrder,
+      includeCorrections: true,
+    });
+    if (!payload) return res.status(404).json({ error: 'Farmer account not found.' });
+    res.json(payload);
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Failed to load farmer passbook.' });
+  }
+});
+
+app.get('/api/admin/passbook/:farmerId/statement.pdf', requireAuth, requireRoles('master_admin', 'branch_manager', 'billing_staff', 'collection_staff'), async (req, res) => {
+  try {
+    if (!supabase) return res.status(503).json({ error: 'Database not configured' });
+    const range = resolveStatementRange({
+      mode: req.query.mode || 'all',
+      from: req.query.from,
+      to: req.query.to,
+    });
+    const payload = await loadRealPassbookPayload({
+      farmerId: String(req.params.farmerId || '').trim(),
+      mode: range.mode,
+      from: range.from,
+      to: range.to,
+      sortOrder: 'asc',
+    });
+    if (!payload) return res.status(404).json({ error: 'Farmer account not found.' });
+    const pdf = buildPassbookPdfBuffer({
+      passbook: payload,
+      business: {
+        business_name: payload.business_name,
+        phone: payload.business_phone,
+        address: payload.business_address,
+      },
+      statementLabel: range.label,
+    });
+    const filename = `SKAS_Passbook_${String(payload.farmer_code || 'Account').replace(/[^A-Za-z0-9_-]/g, '_')}_${range.mode}.pdf`;
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(pdf);
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Failed to generate PDF statement.' });
+  }
+});
+
+app.get('/api/admin/passbook/:farmerId/export.csv', requireAuth, requireRoles('master_admin', 'branch_manager', 'billing_staff'), async (req, res) => {
+  try {
+    if (!supabase) return res.status(503).json({ error: 'Database not configured' });
+    const range = resolveStatementRange({
+      mode: req.query.mode || 'all',
+      from: req.query.from,
+      to: req.query.to,
+    });
+    const payload = await loadRealPassbookPayload({
+      farmerId: String(req.params.farmerId || '').trim(),
+      mode: range.mode,
+      from: range.from,
+      to: range.to,
+      sortOrder: 'asc',
+    });
+    if (!payload) return res.status(404).json({ error: 'Farmer account not found.' });
+    const csv = buildPassbookCsv({
+      passbook: payload,
+      business: {
+        business_name: payload.business_name,
+        phone: payload.business_phone,
+      },
+    });
+    const filename = `SKAS_Passbook_${String(payload.farmer_code || 'Account').replace(/[^A-Za-z0-9_-]/g, '_')}.csv`;
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(csv);
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Failed to export CSV statement.' });
+  }
+});
+
+// Admin authorized credit/debit adjustment (atomic, idempotent, audited + after-commit alerts)
+app.post('/api/admin/passbook/:farmerId/adjust', requireAuth, requireRoles('master_admin', 'branch_manager'), async (req, res) => {
+  try {
+    if (!supabase) return res.status(503).json({ error: 'Database not configured' });
+    const farmerId = String(req.params.farmerId || '').trim();
+    const direction = String(req.body?.direction || '').trim().toLowerCase();
+    const amount = Number(req.body?.amount || 0);
+    const reason = String(req.body?.reason || '').trim();
+    const entryLabel = String(req.body?.entry_label || '').trim() || (direction === 'debit' ? 'Debit Adjustment' : 'Credit Adjustment');
+    const billId = req.body?.bill_id || null;
+    const idempotencyKey = String(req.body?.idempotency_key || '').trim() || null;
+
+    if (!['credit', 'debit'].includes(direction)) {
+      return res.status(400).json({ error: 'direction must be either credit or debit.' });
+    }
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return res.status(400).json({ error: 'Adjustment amount must be greater than zero.' });
+    }
+    if (reason.length < 5) {
+      return res.status(400).json({ error: 'An authorized adjustment reason (min 5 characters) is required.' });
+    }
+
+    const { data, error } = await supabase.rpc('record_ledger_adjustment_atomic', {
+      p_farmer_id: farmerId,
+      p_staff_id: req.user.staff_id,
+      p_staff_role: req.user.role,
+      p_direction: direction,
+      p_amount: amount,
+      p_reason: reason,
+      p_reference_no: req.body?.reference_number || null,
+      p_bill_id: billId,
+      p_idempotency_key: idempotencyKey,
+      p_entry_label: entryLabel,
+    });
+    if (error) return res.status(400).json({ error: error.message });
+
+    // Trigger push & WhatsApp strictly AFTER database transaction succeeds (and never for duplicate replay)
+    if (!data?.duplicate) {
+      void (async () => {
+        try {
+          const { data: farmer } = await supabase
+            .from('farmers')
+            .select('id, full_name, mobile_number, whatsapp_consent, preferred_language')
+            .eq('id', farmerId)
+            .maybeSingle();
+          if (!farmer) return;
+          const balAfter = Number(data?.balance_after || 0).toFixed(2);
+          const amtText = Number(amount).toFixed(2);
+          const dirLabel = direction === 'debit' ? 'Debit Adjustment' : 'Credit Adjustment';
+          await emitFarmerNotification({
+            farmerId: farmer.id,
+            title: `${dirLabel} Recorded`,
+            message: `Dear ${farmer.full_name}, a ${dirLabel.toLowerCase()} of ₹${amtText} (${data?.reference_number}) was posted. Reason: ${reason}. Updated balance: ₹${balAfter}.`,
+            category: 'account',
+            eventType: 'balance_updated',
+            dedupKey: `adj:${data?.entry_id}`,
+            targetType: 'ledger',
+            targetId: data?.entry_id,
+            actionLabel: 'View Passbook',
+            language: farmer.preferred_language || 'en',
+            sentBy: req.user.staff_id,
+          });
+          if (farmer.whatsapp_consent && isWhatsAppConfigured()) {
+            const toMobile = normalizeWaMobile(farmer.mobile_number);
+            if (toMobile) {
+              const bodyText = `Dear ${farmer.full_name}, a ${dirLabel} of Rs.${amtText} (Ref: ${data?.reference_number}) has been recorded on your Sri Kumaran Agro Service account. Updated balance: Rs.${balAfter}. Reason: ${reason}`;
+              const sendRes = await sendWhatsAppCloudMessage({
+                to: toMobile,
+                templateName: process.env.WHATSAPP_CUSTOM_TEMPLATE || WA_DEFAULT_TEMPLATES.manual_custom.metaTemplateName,
+                languageCode: farmer.preferred_language === 'ta' ? 'ta' : 'en',
+                bodyParameters: [farmer.full_name, bodyText],
+              });
+              await supabase.from('whatsapp_message_logs').insert({
+                farmer_id: farmer.id,
+                message_type: 'custom',
+                template_name: WA_DEFAULT_TEMPLATES.manual_custom.metaTemplateName,
+                recipient_mobile: toMobile,
+                message_body: bodyText,
+                status: sendRes.ok ? 'sent' : 'failed',
+                provider_message_id: sendRes.providerMessageId || null,
+                error_code: sendRes.errorCode || null,
+                error_message: sendRes.errorMessage || null,
+                dedup_key: `wa_adj:${data?.entry_id}`,
+                sent_by: req.user.staff_id,
+              });
+            }
+          }
+        } catch (_e) { /* keep committed adjustment resilient */ }
+      })();
+    }
+
+    res.status(201).json({ success: true, adjustment: data });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Failed to record adjustment.' });
+  }
+});
+
+app.get('/api/admin/correction-requests', requireAuth, requireRoles('master_admin', 'branch_manager'), async (req, res) => {
+  try {
+    if (!supabase) return res.status(503).json({ error: 'Database not configured' });
+    const statusFilter = String(req.query.status || 'all').trim();
+    let q = supabase
+      .from('account_correction_requests')
+      .select('*, farmers(full_name, farmer_code, mobile_number)')
+      .order('created_at', { ascending: false })
+      .limit(100);
+    if (['open', 'under_review', 'resolved', 'rejected'].includes(statusFilter)) {
+      q = q.eq('status', statusFilter);
+    }
+    const { data, error } = await q;
+    if (error) {
+      if (String(error.message || '').includes('does not exist')) {
+        return res.json({ items: [], migration_pending: true });
+      }
+      return res.status(500).json({ error: error.message });
+    }
+    res.json({
+      items: (data || []).map((r) => ({
+        ...r,
+        farmer_name: r.farmers?.full_name || '',
+        farmer_code: r.farmers?.farmer_code || '',
+        farmer_mobile: r.farmers?.mobile_number || '',
+      })),
+      migration_pending: false,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Failed to load correction requests.' });
+  }
+});
+
+app.patch('/api/admin/correction-requests/:id', requireAuth, requireRoles('master_admin', 'branch_manager'), async (req, res) => {
+  try {
+    if (!supabase) return res.status(503).json({ error: 'Database not configured' });
+    const id = String(req.params.id || '').trim();
+    const status = String(req.body?.status || '').trim();
+    const adminNotes = String(req.body?.admin_notes || '').trim().slice(0, 800);
+    if (!['under_review', 'resolved', 'rejected'].includes(status)) {
+      return res.status(400).json({ error: 'status must be under_review, resolved, or rejected.' });
+    }
+    const { data, error } = await supabase
+      .from('account_correction_requests')
+      .update({
+        status,
+        admin_notes: adminNotes || null,
+        reviewed_by: req.user.staff_id,
+        reviewed_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', id)
+      .select()
+      .single();
+    if (error) return res.status(400).json({ error: error.message });
+
+    await supabase.from('audit_logs').insert({
+      actor_role: req.user.role,
+      actor_id: req.user.staff_id,
+      action: 'REVIEW_CORRECTION_REQUEST',
+      entity_type: 'account_correction_requests',
+      entity_id: data.id,
+      details: { status, admin_notes: adminNotes },
+    });
+
+    void emitFarmerNotification({
+      farmerId: data.farmer_id,
+      title: `Account Request ${status.replace('_', ' ').toUpperCase()}`,
+      message: `Your account verification request ${data.request_code} is now ${status.replace('_', ' ')}.${adminNotes ? ` Note: ${adminNotes}` : ''}`,
+      category: 'account',
+      eventType: 'balance_updated',
+      dedupKey: `crq:${data.id}:${status}`,
+      targetType: 'ledger',
+      targetId: data.id,
+      actionLabel: 'View Passbook',
+    });
+
+    res.json({ request: data });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Failed to update correction request.' });
   }
 });
 
@@ -4875,8 +7902,458 @@ const server = app.listen(port, '0.0.0.0', () => {
   );
 });
 
+// Process due scheduled notification campaigns once per minute when Supabase is connected
+const scheduledTimer = supabase
+  ? setInterval(() => {
+      void processDueScheduledCampaigns().catch(() => {});
+    }, 60_000)
+  : null;
+if (scheduledTimer) scheduledTimer.unref();
+
+// Run automated Asia/Kolkata credit reminder scheduler every 15 minutes
+const creditSchedulerTimer = supabase
+  ? setInterval(() => {
+      void runAutomatedCreditReminderScheduler({ triggerSource: 'auto_cron' }).catch(() => {});
+    }, 15 * 60_000)
+  : null;
+if (creditSchedulerTimer) creditSchedulerTimer.unref();
+
+// ─── PHASE 4: WhatsApp Business Automation Helpers & Retry Queue ────────────
+let waRetryRunning = false;
+
+async function resolveWaTemplate(templateKey, fallbackName = '') {
+  try {
+    const { data } = await supabase
+      .from('whatsapp_templates')
+      .select('*')
+      .eq('template_key', templateKey)
+      .maybeSingle();
+    if (data) return data;
+  } catch { /* fallback if migration pending */ }
+  const def = WA_DEFAULT_TEMPLATES.find((t) => t.template_key === templateKey);
+  return def
+    ? { ...def, meta_template_name: fallbackName || def.meta_template_name }
+    : { template_key: templateKey, meta_template_name: fallbackName || 'skas_farmer_update', language_code: 'en', header_type: 'none', category: 'utility', is_enabled: true };
+}
+
+function getPublicBaseUrl() {
+  return String(process.env.PUBLIC_BASE_URL || process.env.APP_BASE_URL || process.env.RENDER_EXTERNAL_URL || '')
+    .trim()
+    .replace(/\/+$/, '');
+}
+
+async function sendTrackedWhatsAppMessage({
+  farmer,
+  billId = null,
+  paymentId = null,
+  messageType = 'custom',
+  templateKey = 'manual_custom',
+  fallbackTemplateName = '',
+  bodyText = '',
+  bodyParameters = [],
+  pdfBuffer = null,
+  pdfFilename = null,
+  signedPdfToken = null,
+  dedupKey = null,
+  reminderPeriodKey = null,
+  deliveryStage = null,
+  statementType = null,
+  statementFrom = null,
+  statementTo = null,
+  campaignGroup = null,
+  enforceQuietHours = false,
+  sentBy = null,
+  metadata = {},
+}) {
+  const nowIso = new Date().toISOString();
+  const tpl = await resolveWaTemplate(templateKey, fallbackTemplateName);
+  const publicBase = getPublicBaseUrl();
+  const pdfUrl = signedPdfToken && publicBase ? `${publicBase}/api/whatsapp/documents/${signedPdfToken}` : null;
+
+  const baseInsert = {
+    farmer_id: farmer.id,
+    bill_id: billId || null,
+    payment_id: paymentId || null,
+    message_type: messageType,
+    template_name: tpl.meta_template_name,
+    template_category: tpl.category || 'utility',
+    language: tpl.language_code || 'en',
+    recipient_mobile: String(farmer.mobile_number || ''),
+    message_body: String(bodyText || '').slice(0, 4000),
+    pdf_attached: Boolean(pdfBuffer || pdfUrl),
+    pdf_filename: pdfFilename || null,
+    pdf_url: pdfUrl,
+    dedup_key: dedupKey || null,
+    reminder_period_key: reminderPeriodKey || null,
+    delivery_stage: deliveryStage || null,
+    statement_type: statementType || null,
+    statement_from: statementFrom || null,
+    statement_to: statementTo || null,
+    campaign_group: campaignGroup || null,
+    sent_by: sentBy || null,
+    metadata: metadata || {},
+    sent_at: nowIso,
+    updated_at: nowIso,
+  };
+
+  if (dedupKey) {
+    const { data: dup } = await supabase.from('whatsapp_message_logs').select('id, status').eq('dedup_key', dedupKey).maybeSingle();
+    if (dup && dup.status !== 'failed') {
+      return { ...dup, status: 'skipped_duplicate', error_message: 'Duplicate message prevented.' };
+    }
+  }
+
+  if (!farmer.whatsapp_consent) {
+    const { data: skipped } = await supabase.from('whatsapp_message_logs').insert({
+      ...baseInsert,
+      status: 'skipped_opt_out',
+      error_message: 'Farmer has opted out of WhatsApp messages.',
+    }).select().single();
+    return { ...(skipped || baseInsert), farmer_name: farmer.full_name || '', farmer_code: farmer.farmer_code || '' };
+  }
+
+  if (enforceQuietHours) {
+    const { settings } = await loadCreditReminderConfig();
+    const ist = getIstDateParts(new Date(), settings.timezone);
+    if (isWithinQuietHours(ist.hour, settings.quiet_hours_start, settings.quiet_hours_end)) {
+      const { data: quietLog } = await supabase.from('whatsapp_message_logs').insert({
+        ...baseInsert,
+        status: 'skipped_quiet_hours',
+        error_message: `Inside quiet hours (${settings.quiet_hours_start}:00-${settings.quiet_hours_end}:00 IST).`,
+      }).select().single();
+      return { ...(quietLog || baseInsert), farmer_name: farmer.full_name || '', farmer_code: farmer.farmer_code || '' };
+    }
+  }
+
+  if (!isWhatsAppConfigured()) {
+    const { data: uncfg } = await supabase.from('whatsapp_message_logs').insert({
+      ...baseInsert,
+      status: 'skipped_not_configured',
+      error_code: 'NOT_CONFIGURED',
+      error_message: 'WHATSAPP_ACCESS_TOKEN or WHATSAPP_PHONE_NUMBER_ID not set on Render backend.',
+    }).select().single();
+    return { ...(uncfg || baseInsert), farmer_name: farmer.full_name || '', farmer_code: farmer.farmer_code || '' };
+  }
+
+  // Validate mobile strictly before calling Meta
+  try {
+    normalizeWaMobile(farmer.mobile_number);
+  } catch (err) {
+    const { data: bad } = await supabase.from('whatsapp_message_logs').insert({
+      ...baseInsert,
+      status: 'failed',
+      error_code: 'INVALID_MOBILE',
+      error_message: err.message,
+    }).select().single();
+    return { ...(bad || baseInsert), farmer_name: farmer.full_name || '', farmer_code: farmer.farmer_code || '' };
+  }
+
+  // Upload PDF to Meta Media API (falls back to short-lived signed HTTPS link if configured)
+  let mediaId = null;
+  let docLink = null;
+  if (pdfBuffer) {
+    const upload = await uploadWhatsAppMedia({ pdfBuffer, filename: pdfFilename || 'document.pdf' });
+    if (upload.ok) mediaId = upload.mediaId;
+    else if (pdfUrl) docLink = pdfUrl;
+  } else if (pdfUrl) {
+    docLink = pdfUrl;
+  }
+
+  const sendRes = await sendWhatsAppCloudMessage({
+    mobile: farmer.mobile_number,
+    templateName: tpl.meta_template_name,
+    languageCode: tpl.language_code || 'en',
+    bodyParameters,
+    documentMediaId: tpl.header_type === 'document' ? mediaId : null,
+    documentLink: tpl.header_type === 'document' && !mediaId ? docLink : null,
+    documentFilename: tpl.header_type === 'document' ? pdfFilename : null,
+    bodyText,
+  });
+
+  const finalStatus = sendRes.ok ? 'sent' : 'failed';
+  const nextRetry = (!sendRes.ok && sendRes.retryable) ? computeNextWaRetryIso(1) : null;
+  const { data: saved } = await supabase.from('whatsapp_message_logs').insert({
+    ...baseInsert,
+    pdf_media_id: mediaId,
+    provider_message_id: sendRes.providerMessageId || null,
+    status: finalStatus,
+    error_code: sendRes.ok ? null : (sendRes.errorCode || 'SEND_ERROR'),
+    error_message: sendRes.ok ? null : (sendRes.errorMessage || 'WhatsApp dispatch failed.'),
+    next_retry_at: nextRetry,
+  }).select().single();
+  return { ...(saved || baseInsert), farmer_name: farmer.full_name || '', farmer_code: farmer.farmer_code || '' };
+}
+
+async function sendWhatsAppBillById({ billId, staffId = null, attachPdf = true, allowDuplicate = false }) {
+  const [{ data: bill }, { data: shop }] = await Promise.all([
+    supabase.from('bills').select('*, bill_items(*)').eq('id', billId).maybeSingle(),
+    supabase.from('business_settings').select('business_name, address, phone').eq('id', 1).maybeSingle(),
+  ]);
+  if (!bill) return { notFound: true, error: 'Bill not found.' };
+  const { data: farmer } = await supabase.from('farmers').select('*').eq('id', bill.farmer_id).maybeSingle();
+  if (!farmer) return { notFound: true, error: 'Farmer not found.' };
+
+  const payload = buildWhatsAppBillPayload({
+    farmer,
+    bill,
+    items: bill.bill_items || [],
+    shopName: shop?.business_name || 'Sri Kumaran Agro Service',
+  });
+  const pdfBuffer = attachPdf ? buildBillPdfBuffer(farmer, bill, bill.bill_items || [], shop || {}) : null;
+  const signedToken = jwtSecret ? createPdfAccessToken(jwtSecret, { type: 'bill', id: bill.id }, 86_400) : null;
+  const log = await sendTrackedWhatsAppMessage({
+    farmer,
+    billId: bill.id,
+    messageType: 'bill',
+    templateKey: payload.templateKey,
+    fallbackTemplateName: process.env.WHATSAPP_BILL_TEMPLATE || 'skas_bill_notification',
+    bodyText: payload.bodyText,
+    bodyParameters: payload.parameters,
+    pdfBuffer,
+    pdfFilename: payload.filename,
+    signedPdfToken: signedToken,
+    dedupKey: allowDuplicate ? null : `wa_bill_${bill.id}`,
+    sentBy: staffId,
+    metadata: { bill_number: bill.bill_number || '', total_amount: Number(bill.total_amount || 0) },
+  });
+  return { log };
+}
+
+async function autoSendWhatsAppBill(billId, staffId = null) {
+  try {
+    await sendWhatsAppBillById({ billId, staffId, attachPdf: true, allowDuplicate: false });
+  } catch (err) {
+    console.error('[SKAS WA Auto Bill]', err?.message || err);
+  }
+}
+
+async function sendWhatsAppPaymentReceiptById({ paymentId, allocationText = 'Account Ledger (FIFO)', staffId = null, allowDuplicate = false }) {
+  const [{ data: payment }, { data: shop }] = await Promise.all([
+    supabase.from('payments').select('*').eq('id', paymentId).maybeSingle(),
+    supabase.from('business_settings').select('business_name, address, phone').eq('id', 1).maybeSingle(),
+  ]);
+  if (!payment) return { notFound: true, error: 'Payment not found.' };
+  const { data: farmer } = await supabase.from('farmers').select('*').eq('id', payment.farmer_id).maybeSingle();
+  if (!farmer) return { notFound: true, error: 'Farmer not found.' };
+
+  const remaining = Number(farmer.outstanding_balance ?? payment.balance_after ?? 0);
+  const payload = buildWhatsAppPaymentPayload({
+    farmer,
+    payment,
+    allocationText,
+    remainingBalance: remaining,
+    shopName: shop?.business_name || 'Sri Kumaran Agro Service',
+  });
+  const pdfBuffer = buildPaymentReceiptPdfBuffer(farmer, payment, allocationText, remaining, shop || {});
+  const signedToken = jwtSecret ? createPdfAccessToken(jwtSecret, { type: 'payment', id: payment.id, alloc: allocationText }, 86_400) : null;
+  const log = await sendTrackedWhatsAppMessage({
+    farmer,
+    paymentId: payment.id,
+    messageType: 'payment',
+    templateKey: payload.templateKey,
+    fallbackTemplateName: process.env.WHATSAPP_PAYMENT_TEMPLATE || 'skas_payment_receipt',
+    bodyText: payload.bodyText,
+    bodyParameters: payload.parameters,
+    pdfBuffer,
+    pdfFilename: payload.filename,
+    signedPdfToken: signedToken,
+    dedupKey: allowDuplicate ? null : `wa_payment_${payment.id}`,
+    sentBy: staffId,
+    metadata: { receipt_number: payment.receipt_number || '', amount_paid: Number(payment.amount_paid || 0), allocation: allocationText },
+  });
+  return { log };
+}
+
+async function sendWhatsAppCreditReminder({ farmer, bill, dueAmount, dueDate, stageKey, staffId = null, forceQuietHours = false }) {
+  const dueNow = Number(dueAmount ?? bill?.balance_due ?? 0);
+  if (dueNow <= 0.01) return null;
+  const { data: fFull } = await supabase.from('farmers').select('id, full_name, farmer_code, mobile_number, whatsapp_consent, reminders_paused, outstanding_balance').eq('id', farmer.id).maybeSingle();
+  if (!fFull || fFull.reminders_paused) return null;
+  const payload = buildWhatsAppReminderPayload({
+    farmer: fFull,
+    billNumber: bill?.bill_number || '',
+    dueAmount: dueNow,
+    dueDate,
+    stageKey,
+  });
+  if (!payload) return null;
+  return sendTrackedWhatsAppMessage({
+    farmer: fFull,
+    billId: bill?.id || null,
+    messageType: 'reminder',
+    templateKey: payload.templateKey,
+    fallbackTemplateName: process.env.WHATSAPP_REMINDER_TEMPLATE || 'skas_payment_reminder',
+    bodyText: payload.bodyText,
+    bodyParameters: payload.parameters,
+    dedupKey: `wa_cr_${bill?.id || fFull.id}_${stageKey}`,
+    reminderPeriodKey: `${getIstDateParts().dateIso}_${bill?.id || 'acct'}_${stageKey}`,
+    deliveryStage: stageKey,
+    enforceQuietHours: !forceQuietHours,
+    sentBy: staffId,
+    metadata: { bill_number: bill?.bill_number || '', due_amount: dueNow, due_date: dueDate, stage_key: stageKey },
+  });
+}
+
+async function buildFarmerStatementData({ farmer, statementType, fromDate, toDate, periodLabel }) {
+  const ist = getIstDateParts();
+  let from = fromDate || null;
+  let to = toDate || null;
+  if (statementType === 'daily') {
+    from = from || ist.dateIso;
+    to = to || ist.dateIso;
+  } else if (statementType === 'monthly') {
+    from = from || `${ist.monthIso}-01`;
+    to = to || ist.dateIso;
+  }
+  const [{ data: shop }, { data: ledger }, { data: bills }, { data: payments }] = await Promise.all([
+    supabase.from('business_settings').select('business_name, address, phone').eq('id', 1).maybeSingle(),
+    supabase.from('account_ledger').select('*').eq('farmer_id', farmer.id).order('txn_date', { ascending: true }),
+    supabase.from('bills').select('*').eq('farmer_id', farmer.id).eq('is_cancelled', false).order('bill_date', { ascending: false }),
+    supabase.from('payments').select('*').eq('farmer_id', farmer.id).order('payment_date', { ascending: false }),
+  ]);
+
+  const inRange = (dtStr) => {
+    const d = String(dtStr || '').slice(0, 10);
+    if (from && d < from) return false;
+    if (to && d > to) return false;
+    return true;
+  };
+
+  let rows = [];
+  if (statementType === 'bill_wise') {
+    rows = (bills || []).filter((b) => Number(b.balance_due || 0) > 0.01 && inRange(b.bill_date)).map((b) => ({
+      date: String(b.bill_date || '').slice(0, 10),
+      ref: b.bill_number || '',
+      amount: Number(b.balance_due || 0),
+      description: `Due: ${String(b.due_date || '-').slice(0, 10)} | Total: ${Number(b.total_amount || 0).toFixed(2)}`,
+    }));
+  } else if (statementType === 'payment_history') {
+    rows = (payments || []).filter((p) => inRange(p.payment_date || p.created_at)).map((p) => ({
+      date: String(p.payment_date || p.created_at || '').slice(0, 10),
+      ref: p.receipt_number || '',
+      amount: Number(p.amount_paid || 0),
+      description: `${String(p.payment_mode || 'cash').toUpperCase()} ${p.reference_note || ''}`.trim(),
+    }));
+  } else {
+    rows = (ledger || []).filter((l) => inRange(l.txn_date)).map((l) => ({
+      date: String(l.txn_date || '').slice(0, 10),
+      ref: l.reference_number || '',
+      debit: Number(l.debit_amount || 0),
+      credit: Number(l.credit_amount || 0),
+      balance: Number(l.running_balance || 0),
+      description: l.description || '',
+    }));
+  }
+
+  const totalPurchases = (bills || []).filter((b) => inRange(b.bill_date)).reduce((s, b) => s + Number(b.total_amount || 0), 0);
+  const totalPaid = (payments || []).filter((p) => inRange(p.payment_date || p.created_at)).reduce((s, p) => s + Number(p.amount_paid || 0), 0);
+  const summary = {
+    opening_balance: Number(farmer.opening_balance || 0),
+    total_purchases: Math.round(totalPurchases * 100) / 100,
+    total_paid: Math.round(totalPaid * 100) / 100,
+    closing_balance: Number(farmer.outstanding_balance || 0),
+  };
+  return {
+    shop: shop || {},
+    fromDate: from,
+    toDate: to,
+    periodLabel: periodLabel || (from && to ? `${from} to ${to}` : ist.monthIso),
+    rows,
+    summary,
+  };
+}
+
+async function retryWhatsAppLogRow(existing, staffId = null) {
+  let mediaId = existing.pdf_media_id || null;
+  let docLink = existing.pdf_url || null;
+  let filename = existing.pdf_filename || null;
+  const tpl = await resolveWaTemplate(
+    existing.message_type === 'bill' ? 'bill_generated'
+      : existing.message_type === 'payment' ? 'payment_receipt'
+      : existing.message_type === 'statement' ? 'account_statement'
+      : existing.message_type === 'bulk' ? 'bulk_notice'
+      : 'manual_custom',
+    existing.template_name || '',
+  );
+
+  if (existing.bill_id && !mediaId && isWhatsAppConfigured()) {
+    const { data: bill } = await supabase.from('bills').select('*, bill_items(*)').eq('id', existing.bill_id).maybeSingle();
+    const { data: farmer } = bill ? await supabase.from('farmers').select('*').eq('id', bill.farmer_id).maybeSingle() : { data: null };
+    if (bill && farmer) {
+      const pdfBuf = buildBillPdfBuffer(farmer, bill, bill.bill_items || []);
+      filename = filename || `SKAS_Bill_${bill.bill_number || 'invoice'}.pdf`;
+      const up = await uploadWhatsAppMedia({ pdfBuffer: pdfBuf, filename });
+      if (up.ok) mediaId = up.mediaId;
+    }
+  }
+
+  const sendRes = await sendWhatsAppCloudMessage({
+    mobile: existing.recipient_mobile,
+    templateName: existing.template_name || undefined,
+    languageCode: existing.language || tpl.language_code || 'en',
+    documentMediaId: mediaId,
+    documentLink: !mediaId ? docLink : null,
+    documentFilename: filename,
+    bodyText: existing.message_body,
+  });
+
+  const attempts = Number(existing.retry_count || 0) + 1;
+  const status = sendRes.ok ? 'sent' : 'failed';
+  const nextRetry = (!sendRes.ok && sendRes.retryable && attempts < 3) ? computeNextWaRetryIso(attempts) : null;
+  const { data: updated } = await supabase
+    .from('whatsapp_message_logs')
+    .update({
+      status,
+      provider_message_id: sendRes.providerMessageId || existing.provider_message_id,
+      pdf_media_id: mediaId,
+      error_code: sendRes.ok ? null : (sendRes.errorCode || 'RETRY_FAILED'),
+      error_message: sendRes.ok ? null : (sendRes.errorMessage || 'Retry failed.'),
+      retry_count: attempts,
+      next_retry_at: nextRetry,
+      sent_by: staffId || existing.sent_by,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', existing.id)
+    .select()
+    .single();
+  return updated;
+}
+
+async function processDueWhatsAppRetries() {
+  if (!supabase || !isWhatsAppConfigured() || waRetryRunning) return;
+  waRetryRunning = true;
+  try {
+    const { data: due } = await supabase
+      .from('whatsapp_message_logs')
+      .select('*')
+      .eq('status', 'failed')
+      .lt('retry_count', 3)
+      .not('next_retry_at', 'is', null)
+      .lte('next_retry_at', new Date().toISOString())
+      .order('next_retry_at', { ascending: true })
+      .limit(10);
+    for (const row of due || []) {
+      await retryWhatsAppLogRow(row, null);
+    }
+  } catch (_e) { /* keep timer resilient */ }
+  finally {
+    waRetryRunning = false;
+  }
+}
+
+// Run WhatsApp retry queue worker every 2 minutes when Supabase & credentials are active
+const waRetryTimer = supabase
+  ? setInterval(() => {
+      void processDueWhatsAppRetries().catch(() => {});
+    }, 2 * 60_000)
+  : null;
+if (waRetryTimer) waRetryTimer.unref();
+
 function handleShutdown(signal) {
   console.log(`[SKAS] Received ${signal}, shutting down gracefully...`);
+  if (scheduledTimer) clearInterval(scheduledTimer);
+  if (creditSchedulerTimer) clearInterval(creditSchedulerTimer);
+  if (waRetryTimer) clearInterval(waRetryTimer);
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(1), 10_000).unref();
 }

@@ -54,6 +54,7 @@ import com.example.ui.components.AgroEmptyState
 import com.example.ui.components.DetailRow
 import com.example.ui.components.StatusBadge
 import com.example.ui.theme.CreditGreen
+import com.example.ui.theme.agroCreditInk
 import com.example.ui.theme.DebitRed
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.StatusDueBg
@@ -239,7 +240,7 @@ private fun BillSummaryCard(
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(s.amountPaid, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(CurrencyFormatter.formatInr(bill.amountPaid), style = MaterialTheme.typography.titleSmall, color = CreditGreen)
+                    Text(CurrencyFormatter.formatInr(bill.amountPaid), style = MaterialTheme.typography.titleSmall, color = agroCreditInk())
                 }
                 Column(horizontalAlignment = Alignment.End) {
                     Text(s.balanceDue, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

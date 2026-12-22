@@ -59,6 +59,9 @@ import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.ForestGreenDark
 import com.example.ui.theme.FreshGreen
 import com.example.ui.theme.SoftMintContainer
+import com.example.ui.theme.agroCreditInk
+import com.example.ui.theme.agroDebitInk
+import com.example.ui.theme.agroPrimaryButtonColors
 import com.example.util.CurrencyFormatter
 
 private enum class RewardsSubTab(val label: String) {
@@ -130,10 +133,10 @@ fun FarmerRewardsScreen(
         }
 
         if (!statusMessage.isNullOrBlank()) {
-            Text(statusMessage, color = CreditGreen, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
+            Text(statusMessage, color = agroCreditInk(), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
         }
         if (!errorMessage.isNullOrBlank()) {
-            Text(errorMessage, color = DebitRed, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
+            Text(errorMessage, color = agroDebitInk(), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
         }
 
         LazyRow(
@@ -180,17 +183,17 @@ fun FarmerRewardsScreen(
                                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                             ) {
                                 Row(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Rounded.CardGiftcard, contentDescription = null, tint = ForestGreen)
+                                    Icon(Icons.Rounded.CardGiftcard, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                     Spacer(Modifier.width(10.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(rw.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                                         if (rw.description.isNotBlank()) Text(rw.description, style = MaterialTheme.typography.bodySmall)
-                                        Text("${rw.pointsRequired} pts • Value: ${CurrencyFormatter.formatInr(rw.benefitValueInr)}", style = MaterialTheme.typography.labelSmall, color = CreditGreen)
+                                        Text("${rw.pointsRequired} pts • Value: ${CurrencyFormatter.formatInr(rw.benefitValueInr)}", style = MaterialTheme.typography.labelSmall, color = agroCreditInk())
                                     }
                                     Button(
                                         onClick = { onRedeemReward(rw.id) },
                                         enabled = canRedeem,
-                                        colors = ButtonDefaults.buttonColors(containerColor = FreshGreen),
+                                        colors = agroPrimaryButtonColors(),
                                         shape = RoundedCornerShape(10.dp),
                                     ) { Text("Redeem") }
                                 }
@@ -206,7 +209,7 @@ fun FarmerRewardsScreen(
                                         Text("${rd.redemptionCode} — ${rd.rewardTitle}", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
                                         Text("${rd.createdAt.take(10)} • ${rd.status.uppercase()}", style = MaterialTheme.typography.labelSmall)
                                     }
-                                    Text("-${rd.pointsUsed} pts", color = DebitRed, fontWeight = FontWeight.Bold)
+                                    Text("-${rd.pointsUsed} pts", color = agroDebitInk(), fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -221,7 +224,7 @@ fun FarmerRewardsScreen(
                             Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Rounded.LocalOffer, contentDescription = null, tint = ForestGreen)
+                                        Icon(Icons.Rounded.LocalOffer, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                         Spacer(Modifier.width(8.dp))
                                         Text(offer.offerName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                                     }
@@ -229,7 +232,7 @@ fun FarmerRewardsScreen(
                                     Text(
                                         "Discount: ${if (offer.discountType == "percent") "${offer.discountValue}%" else CurrencyFormatter.formatInr(offer.discountValue)} • Min: ${CurrencyFormatter.formatInr(offer.minPurchaseAmount)}",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = CreditGreen,
+                                        color = agroCreditInk(),
                                         fontWeight = FontWeight.SemiBold,
                                     )
                                     offer.validTo?.let { Text("Valid until: $it", style = MaterialTheme.typography.labelSmall) }
@@ -282,7 +285,7 @@ fun FarmerRewardsScreen(
                                     Text(ref.referredName, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
                                     Text("${ref.referredMobile} • ${ref.status.replace("_", " ").uppercase()}", style = MaterialTheme.typography.labelSmall)
                                 }
-                                Text("+${ref.rewardPoints} pts", color = CreditGreen, fontWeight = FontWeight.Bold)
+                                Text("+${ref.rewardPoints} pts", color = agroCreditInk(), fontWeight = FontWeight.Bold)
                             }
                         }
                     }

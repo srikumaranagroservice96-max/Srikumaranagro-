@@ -66,6 +66,9 @@ import com.example.ui.theme.CreditGreen
 import com.example.ui.theme.DebitRed
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.FreshGreen
+import com.example.ui.theme.agroCreditInk
+import com.example.ui.theme.agroDebitInk
+import com.example.ui.theme.agroPrimaryButtonColors
 import com.example.ui.theme.StatusDueBg
 import com.example.ui.theme.StatusDueText
 import com.example.ui.theme.StatusInfoBg
@@ -119,7 +122,7 @@ fun AdminCreditManagementPane(
                         if (ov.reason.isNotBlank()) Text("Reason: ${ov.reason}", style = MaterialTheme.typography.bodySmall)
                         Spacer(modifier = Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = { onReviewOverride(ov.id, true) }, colors = ButtonDefaults.buttonColors(containerColor = FreshGreen)) {
+                            Button(onClick = { onReviewOverride(ov.id, true) }, colors = agroPrimaryButtonColors()) {
                                 Icon(Icons.Rounded.Check, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Approve")
                             }
                             OutlinedButton(onClick = { onReviewOverride(ov.id, false) }) {
@@ -179,8 +182,8 @@ fun AdminCreditManagementPane(
                         Spacer(modifier = Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                             Text("Limit: ${CurrencyFormatter.formatInr(farmer.creditLimit)}", style = MaterialTheme.typography.labelSmall)
-                            Text("Due: ${CurrencyFormatter.formatInr(farmer.outstandingBalance)}", style = MaterialTheme.typography.labelSmall, color = DebitRed)
-                            Text("Avail: ${CurrencyFormatter.formatInr(farmer.creditAvailable)}", style = MaterialTheme.typography.labelSmall, color = CreditGreen)
+                            Text("Due: ${CurrencyFormatter.formatInr(farmer.outstandingBalance)}", style = MaterialTheme.typography.labelSmall, color = agroDebitInk())
+                            Text("Avail: ${CurrencyFormatter.formatInr(farmer.creditAvailable)}", style = MaterialTheme.typography.labelSmall, color = agroCreditInk())
                         }
                         if (farmer.creditAdminNotes.isNotBlank()) {
                             Spacer(modifier = Modifier.height(4.dp))
@@ -304,15 +307,15 @@ fun AdminOverduePane(
                         Spacer(modifier = Modifier.height(6.dp))
                         Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                             Text("Bill: ${CurrencyFormatter.formatInr(row.billAmount)}", style = MaterialTheme.typography.bodySmall)
-                            Text("Paid: ${CurrencyFormatter.formatInr(row.amountPaid)}", style = MaterialTheme.typography.bodySmall, color = CreditGreen)
-                            Text("Due: ${CurrencyFormatter.formatInr(row.outstandingAmount)}", style = MaterialTheme.typography.titleSmall, color = DebitRed, fontWeight = FontWeight.Bold)
+                            Text("Paid: ${CurrencyFormatter.formatInr(row.amountPaid)}", style = MaterialTheme.typography.bodySmall, color = agroCreditInk())
+                            Text("Due: ${CurrencyFormatter.formatInr(row.outstandingAmount)}", style = MaterialTheme.typography.titleSmall, color = agroDebitInk(), fontWeight = FontWeight.Bold)
                         }
                         Spacer(modifier = Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = { onSendReminder(row.farmerId) }, modifier = Modifier.weight(1f)) {
                                 Icon(Icons.Rounded.NotificationsActive, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Remind", maxLines = 1)
                             }
-                            Button(onClick = onRecordCollectionClick, colors = ButtonDefaults.buttonColors(containerColor = FreshGreen), modifier = Modifier.weight(1f)) {
+                            Button(onClick = onRecordCollectionClick, colors = agroPrimaryButtonColors(), modifier = Modifier.weight(1f)) {
                                 Text("Collect", maxLines = 1)
                             }
                         }
@@ -348,7 +351,7 @@ fun CollectorDashboardPane(
             }
         }
         item {
-            Button(onClick = onCollectClick, colors = ButtonDefaults.buttonColors(containerColor = FreshGreen), modifier = Modifier.fillMaxWidth().height(52.dp)) {
+            Button(onClick = onCollectClick, colors = agroPrimaryButtonColors(), modifier = Modifier.fillMaxWidth().height(52.dp)) {
                 Icon(Icons.Rounded.Payments, null); Spacer(Modifier.width(8.dp)); Text("Record Payment Collection")
             }
         }
@@ -362,7 +365,7 @@ fun CollectorDashboardPane(
                             Text(f.fullName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             Text("${f.farmerCode} • ${f.mobileNumber} • ${f.village}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Text(CurrencyFormatter.formatInr(f.outstandingBalance), style = MaterialTheme.typography.titleSmall, color = DebitRed, fontWeight = FontWeight.Bold)
+                        Text(CurrencyFormatter.formatInr(f.outstandingBalance), style = MaterialTheme.typography.titleSmall, color = agroDebitInk(), fontWeight = FontWeight.Bold)
                     }
                 }
             }

@@ -70,6 +70,8 @@ import com.example.ui.theme.CreditGreen
 import com.example.ui.theme.DebitRed
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.FreshGreen
+import com.example.ui.theme.agroCreditInk
+import com.example.ui.theme.agroDebitInk
 import com.example.ui.theme.StatusDueBg
 import com.example.ui.theme.StatusDueText
 import com.example.ui.theme.StatusInfoBg
@@ -162,10 +164,10 @@ fun AdminStaffControlPane(
                                 when (row.role) {
                                     "billing_staff", "master_admin", "branch_manager" -> {
                                         Text("Bills: ${row.billsCreated}  •  Cancelled: ${row.cancelledBills}", style = MaterialTheme.typography.bodySmall)
-                                        Text("Sales: ${CurrencyFormatter.formatInr(row.totalSales)}  •  Avg: ${CurrencyFormatter.formatInr(row.avgBillValue)}", style = MaterialTheme.typography.bodySmall, color = ForestGreen, fontWeight = FontWeight.SemiBold)
+                                        Text("Sales: ${CurrencyFormatter.formatInr(row.totalSales)}  •  Avg: ${CurrencyFormatter.formatInr(row.avgBillValue)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
                                     }
                                     "collection_staff" -> {
-                                        Text("Collections: ${CurrencyFormatter.formatInr(row.totalCollections)}", style = MaterialTheme.typography.bodySmall, color = CreditGreen, fontWeight = FontWeight.SemiBold)
+                                        Text("Collections: ${CurrencyFormatter.formatInr(row.totalCollections)}", style = MaterialTheme.typography.bodySmall, color = agroCreditInk(), fontWeight = FontWeight.SemiBold)
                                         Text("Farmers Served: ${row.farmersServed}", style = MaterialTheme.typography.bodySmall)
                                     }
                                     "stock_manager" -> {
@@ -323,8 +325,8 @@ fun AdminBranchesPane(
                         if (!br.gstin.isNullOrBlank()) Text("GSTIN: ${br.gstin}", style = MaterialTheme.typography.bodySmall)
                         Text("Manager: ${br.managerName.ifBlank { "Unassigned" }}  •  Staff: ${br.staffCount}", style = MaterialTheme.typography.bodySmall)
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("Sales: ${CurrencyFormatter.formatInr(br.totalSales)}", style = MaterialTheme.typography.labelMedium, color = ForestGreen)
-                            Text("Due: ${CurrencyFormatter.formatInr(br.totalOutstanding)}", style = MaterialTheme.typography.labelMedium, color = DebitRed)
+                            Text("Sales: ${CurrencyFormatter.formatInr(br.totalSales)}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                            Text("Due: ${CurrencyFormatter.formatInr(br.totalOutstanding)}", style = MaterialTheme.typography.labelMedium, color = agroDebitInk())
                         }
                         Text("Collections: ${CurrencyFormatter.formatInr(br.totalCollections)}  •  Stock: ${CurrencyFormatter.formatInr(br.stockValue)}", style = MaterialTheme.typography.bodySmall)
                         if (isMasterAdmin) {
@@ -445,7 +447,7 @@ fun AdminAuditLogsPane(
                 Card(shape = RoundedCornerShape(12.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                            Text(ev.action, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = ForestGreen)
+                            Text(ev.action, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                             Text(ev.createdAt.take(16).replace('T', ' '), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Text("Role: ${ev.actorRole.uppercase()}  •  Record: ${ev.entityType} ${ev.entityId?.take(8) ?: ""}", style = MaterialTheme.typography.bodySmall)

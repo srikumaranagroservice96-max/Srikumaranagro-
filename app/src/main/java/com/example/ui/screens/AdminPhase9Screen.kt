@@ -59,6 +59,7 @@ import com.example.ui.theme.CreditGreen
 import com.example.ui.theme.DebitRed
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.FreshGreen
+import com.example.ui.theme.agroPrimaryButtonColors
 import com.example.ui.theme.StatusDueBg
 import com.example.ui.theme.StatusDueText
 import com.example.ui.theme.StatusPaidBg
@@ -111,7 +112,7 @@ fun AdminQrScannerPane(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         Button(
                             onClick = { onScanInput(farmerInput) },
-                            colors = ButtonDefaults.buttonColors(containerColor = FreshGreen),
+                            colors = agroPrimaryButtonColors(),
                             modifier = Modifier.weight(1f).height(48.dp).testTag("staff_qr_lookup_submit"),
                         ) { Text("Verify Farmer") }
                         if (scannedFarmer != null) {
@@ -377,7 +378,7 @@ fun AdminPhase9ControlPane(
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Button(
                                             onClick = { onReviewCertificate(cert.id, true, "Approved after ledger check") },
-                                            colors = ButtonDefaults.buttonColors(containerColor = FreshGreen),
+                                            colors = agroPrimaryButtonColors(),
                                             modifier = Modifier.weight(1f).height(48.dp),
                                         ) { Text("Approve") }
                                         OutlinedButton(
@@ -496,7 +497,7 @@ fun AdminPhase9ControlPane(
                                 if (isMasterAdmin) {
                                     Button(
                                         onClick = { onSaveSupportSettings(cfg) },
-                                        colors = ButtonDefaults.buttonColors(containerColor = FreshGreen),
+                                        colors = agroPrimaryButtonColors(),
                                         modifier = Modifier.fillMaxWidth().height(50.dp).testTag("save_support_settings_btn"),
                                     ) { Text("Save Support & Certificate Settings") }
                                 } else {

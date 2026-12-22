@@ -65,15 +65,15 @@ fun LanguageTogglePill(
     onDarkBackground: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val bgColor = if (onDarkBackground) Color.White.copy(alpha = 0.16f) else MaterialTheme.colorScheme.primaryContainer
-    val contentColor = if (onDarkBackground) Color.White else MaterialTheme.colorScheme.primary
+    val bgColor = if (onDarkBackground) Color(0xFF0B321A).copy(alpha = 0.88f) else MaterialTheme.colorScheme.primaryContainer
+    val contentColor = if (onDarkBackground) PureWhite else MaterialTheme.colorScheme.onPrimaryContainer
 
     Surface(
         shape = CircleShape,
         color = bgColor,
         border = BorderStroke(
-            width = 1.dp,
-            color = if (onDarkBackground) Color.White.copy(alpha = 0.3f) else MaterialTheme.colorScheme.outline,
+            width = 1.2.dp,
+            color = if (onDarkBackground) Color(0xFF6EE7B7).copy(alpha = 0.72f) else MaterialTheme.colorScheme.outline,
         ),
         modifier = modifier
             .minimumInteractiveComponentSize()
@@ -149,17 +149,27 @@ fun SummaryMetricCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                val effectiveIconBg = if (iconBgColor == SoftMintContainer && com.example.ui.theme.LocalIsDarkTheme.current) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    iconBgColor
+                }
+                val effectiveAccent = if (accentColor == ForestGreen && com.example.ui.theme.LocalIsDarkTheme.current) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    accentColor
+                }
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .size(34.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(iconBgColor),
+                        .background(effectiveIconBg),
                 ) {
                     Icon(
                         imageVector = icon,
                         contentDescription = title,
-                        tint = accentColor,
+                        tint = effectiveAccent,
                         modifier = Modifier.size(18.dp),
                     )
                 }
@@ -350,6 +360,7 @@ fun EmeraldPrimaryButton(
         }
     }
     val shape = RoundedCornerShape(16.dp)
+    val contentColor = if (enabled || isLoading) PureWhite else com.example.ui.theme.DisabledButtonInk
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
@@ -359,16 +370,16 @@ fun EmeraldPrimaryButton(
                 scaleY = scale
             }
             .shadow(
-                elevation = if (enabled) 10.dp else 0.dp,
+                elevation = if (enabled) 8.dp else 0.dp,
                 shape = shape,
-                ambientColor = EmeraldAccent.copy(alpha = 0.42f),
-                spotColor = EmeraldBright.copy(alpha = 0.48f),
+                ambientColor = ForestGreen.copy(alpha = 0.36f),
+                spotColor = EmeraldAccent.copy(alpha = 0.40f),
             )
             .clip(shape)
             .background(
                 Brush.horizontalGradient(
-                    colors = if (enabled) listOf(ForestGreen, EmeraldAccent, EmeraldBright)
-                    else listOf(Color(0xFF9CA3AF), Color(0xFF9CA3AF)),
+                    colors = if (enabled || isLoading) listOf(com.example.ui.theme.ForestGreenDark, ForestGreen, com.example.ui.theme.DeepEmeraldEnd)
+                    else listOf(com.example.ui.theme.DisabledButtonBg, com.example.ui.theme.DisabledButtonBg),
                 ),
             )
             .clickable(
@@ -376,10 +387,8 @@ fun EmeraldPrimaryButton(
                 indication = ripple(color = Color.White.copy(alpha = 0.28f)),
                 enabled = enabled && !isLoading,
                 onClick = onClick,
-            )
-            .alpha(if (enabled) 1f else 0.68f),
+            ),
     ) {
-        // Subtle one-shot emerald light trail when ready or highlighted
         if (showSheen && enabled && sheenOffset.value in -0.45f..1.45f) {
             val pos = sheenOffset.value
             androidx.compose.foundation.Canvas(modifier = Modifier.matchParentSize()) {
@@ -388,7 +397,7 @@ fun EmeraldPrimaryButton(
                     brush = Brush.linearGradient(
                         colors = listOf(
                             Color.Transparent,
-                            Color.White.copy(alpha = 0.28f),
+                            Color.White.copy(alpha = 0.24f),
                             Color.Transparent,
                         ),
                         start = androidx.compose.ui.geometry.Offset(x - size.width * 0.22f, 0f),
@@ -412,7 +421,7 @@ fun EmeraldPrimaryButton(
                         modifier = Modifier.size(18.dp),
                     )
                     Text(
-                        text = "Verifying…",
+                        text = "Please wait…",
                         style = MaterialTheme.typography.titleSmall,
                         color = PureWhite,
                         fontWeight = FontWeight.SemiBold,
@@ -427,7 +436,7 @@ fun EmeraldPrimaryButton(
                         Icon(
                             imageVector = leadingIcon,
                             contentDescription = null,
-                            tint = PureWhite,
+                            tint = contentColor,
                             modifier = Modifier.size(20.dp),
                         )
                         Spacer(modifier = Modifier.width(8.dp))
@@ -435,9 +444,10 @@ fun EmeraldPrimaryButton(
                     Text(
                         text = text,
                         style = MaterialTheme.typography.titleSmall,
-                        color = PureWhite,
+                        color = contentColor,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -461,10 +471,11 @@ fun OutlinedBrandButton(
         label = "outlined_brand_btn_scale",
     )
     val shape = RoundedCornerShape(16.dp)
+    val contentTint = if (enabled) ForestGreen else com.example.ui.theme.DisabledButtonInk
     Surface(
         shape = shape,
-        color = PureWhite,
-        border = BorderStroke(1.5.dp, if (enabled) ForestGreen.copy(alpha = 0.55f) else Color(0xFFD1D5DB)),
+        color = if (enabled) PureWhite else Color(0xFFF1F5F2),
+        border = BorderStroke(1.5.dp, if (enabled) ForestGreen else com.example.ui.theme.DisabledButtonBorder),
         modifier = modifier
             .heightIn(min = 54.dp)
             .graphicsLayer {
@@ -488,7 +499,7 @@ fun OutlinedBrandButton(
                 Icon(
                     imageVector = leadingIcon,
                     contentDescription = null,
-                    tint = ForestGreen,
+                    tint = contentTint,
                     modifier = Modifier.size(20.dp),
                 )
                 Spacer(modifier = Modifier.width(8.dp))
@@ -496,9 +507,10 @@ fun OutlinedBrandButton(
             Text(
                 text = text,
                 style = MaterialTheme.typography.titleSmall,
-                color = ForestGreen,
+                color = contentTint,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

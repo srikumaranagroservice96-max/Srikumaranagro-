@@ -244,8 +244,27 @@ class AgroRepository {
         service.adminUpdateWhatsAppConsent(farmerId, com.example.data.model.UpdateWhatsAppConsentRequest(consent, dueDate))
     }
 
-    suspend fun loadWhatsAppMessages(): Result<List<com.example.data.model.WhatsAppMessageLog>> = guarded {
-        service.getWhatsAppMessages().items
+    suspend fun loadWhatsAppMessages(
+        type: String = "all",
+        status: String = "all",
+        q: String = "",
+    ): Result<List<com.example.data.model.WhatsAppMessageLog>> = guarded {
+        service.getWhatsAppMessages(type, status, q).items
+    }
+
+    suspend fun loadWhatsAppOverview(): Result<com.example.data.model.WhatsAppOverviewResponse> = guarded {
+        service.getWhatsAppOverview()
+    }
+
+    suspend fun loadWhatsAppTemplates(): Result<List<com.example.data.model.WhatsAppTemplateConfig>> = guarded {
+        service.getWhatsAppTemplates().items
+    }
+
+    suspend fun updateWhatsAppTemplate(
+        templateKey: String,
+        req: com.example.data.model.UpdateWhatsAppTemplateRequest,
+    ): Result<com.example.data.model.WhatsAppTemplateConfig> = guarded {
+        service.updateWhatsAppTemplate(templateKey, req).template
     }
 
     suspend fun loadReminderSettings(): Result<com.example.data.model.ReminderSettings> = guarded {
@@ -260,12 +279,38 @@ class AgroRepository {
         service.sendBillOnWhatsApp(com.example.data.model.SendWhatsAppBillRequest(billId, attachPdf = true))
     }
 
-    suspend fun sendStatementOnWhatsApp(farmerId: String, periodLabel: String): Result<com.example.data.model.WhatsAppMessageLog> = guarded {
-        service.sendStatementOnWhatsApp(com.example.data.model.SendWhatsAppStatementRequest(farmerId, periodLabel))
+    suspend fun sendPaymentReceiptOnWhatsApp(paymentId: String): Result<com.example.data.model.WhatsAppMessageLog> = guarded {
+        service.sendPaymentReceiptOnWhatsApp(com.example.data.model.SendWhatsAppPaymentRequest(paymentId))
+    }
+
+    suspend fun sendStatementOnWhatsApp(
+        farmerId: String,
+        periodLabel: String,
+        statementType: String = "monthly",
+        fromDate: String? = null,
+        toDate: String? = null,
+    ): Result<com.example.data.model.WhatsAppMessageLog> = guarded {
+        service.sendStatementOnWhatsApp(
+            com.example.data.model.SendWhatsAppStatementRequest(farmerId, periodLabel, statementType, fromDate, toDate),
+        )
     }
 
     suspend fun sendReminderOnWhatsApp(farmerId: String): Result<com.example.data.model.WhatsAppMessageLog> = guarded {
         service.sendReminderOnWhatsApp(com.example.data.model.SendWhatsAppReminderRequest(farmerId))
+    }
+
+    suspend fun sendManualWhatsApp(
+        farmerId: String,
+        message: String,
+        templateKey: String = "manual_custom",
+    ): Result<com.example.data.model.WhatsAppMessageLog> = guarded {
+        service.sendManualWhatsApp(com.example.data.model.SendWhatsAppManualRequest(farmerId, message, templateKey))
+    }
+
+    suspend fun sendBulkWhatsApp(
+        req: com.example.data.model.SendWhatsAppBulkRequest,
+    ): Result<com.example.data.model.SendWhatsAppBulkResponse> = guarded {
+        service.sendBulkWhatsApp(req)
     }
 
     suspend fun retryWhatsAppMessage(messageId: String): Result<com.example.data.model.WhatsAppMessageLog> = guarded {
@@ -571,8 +616,13 @@ class AgroRepository {
     }
 
     // Phase 9: Digital Passbook, QR Farmer ID, Bill QR Verification, Certificates & WhatsApp Support
-    suspend fun loadFarmerPassbook(from: String? = null, to: String? = null): Result<com.example.data.model.FarmerPassbookResponse> = guarded {
-        service.getFarmerPassbook(from?.ifBlank { null }, to?.ifBlank { null })
+    suspend fun loadFarmerPassbook(
+        from: String? = null,
+        to: String? = null,
+        mode: String = "all",
+        sort: String = "asc",
+    ): Result<com.example.data.model.FarmerPassbookResponse> = guarded {
+        service.getFarmerPassbook(from?.ifBlank { null }, to?.ifBlank { null }, mode, sort)
     }
 
     suspend fun loadFarmerQrId(): Result<com.example.data.model.FarmerQrIdResponse> = guarded {
@@ -636,8 +686,20 @@ class AgroRepository {
         service.getPwaVersion()
     }
 
-    suspend fun loadNotificationsPaged(page: Int = 1, limit: Int = 20): Result<com.example.data.model.PaginatedNotificationsResponse> = guarded {
-        service.getFarmerNotificationsPaged(page, limit)
+    suspend fun loadNotificationsPaged(page: Int = 1, limit: Int = 20, category: String = "all"): Result<com.example.data.model.PaginatedNotificationsResponse> = guarded {
+        service.getFarmerNotificationsPaged(page, limit, category)
+    }
+
+    suspend fun markAllNotificationsRead(): Result<Unit> = guarded {
+        service.markAllNotificationsRead()
+    }
+
+    suspend fun deleteFarmerNotification(id: String): Result<Unit> = guarded {
+        service.deleteFarmerNotification(id)
+    }
+
+    suspend fun clearFarmerNotifications(): Result<Unit> = guarded {
+        service.clearFarmerNotifications()
     }
 
     suspend fun loadNotificationPreferences(): Result<com.example.data.model.NotificationPreferences> = guarded {
@@ -650,6 +712,62 @@ class AgroRepository {
 
     suspend fun registerPushDevice(req: com.example.data.model.PushSubscribeRequest): Result<Unit> = guarded {
         service.subscribePush(req)
+    }
+
+    suspend fun unregisterPushDevice(token: String): Result<Unit> = guarded {
+        service.unsubscribePush(mapOf("device_token" to token, "endpoint" to token))
+    }
+
+    suspend fun loadFarmerPushDevices(): Result<com.example.data.model.PushDevicesResponse> = guarded {
+        service.getFarmerPushDevices()
+    }
+
+    suspend fun loadAdminNotificationsOverview(): Result<com.example.data.model.AdminNotificationsOverviewResponse> = guarded {
+        service.getAdminNotificationsOverview()
+    }
+
+    suspend fun updateNotificationCategory(key: String, isEnabled: Boolean, pushEnabled: Boolean): Result<com.example.data.model.NotificationCategorySetting> = guarded {
+        service.updateNotificationCategory(key, com.example.data.model.NotificationCategoryUpdateRequest(isEnabled, pushEnabled))
+    }
+
+    suspend fun saveReminderSchedule(settings: com.example.data.model.ReminderScheduleSettings): Result<com.example.data.model.ReminderScheduleSettings> = guarded {
+        service.saveReminderSchedule(settings)
+    }
+
+    suspend fun saveNotificationBranding(branding: com.example.data.model.NotificationBrandingSettings): Result<com.example.data.model.NotificationBrandingSettings> = guarded {
+        service.saveNotificationBranding(branding)
+    }
+
+    suspend fun searchNotificationFarmers(query: String): Result<List<com.example.data.model.NotificationFarmerMatch>> = guarded {
+        service.searchNotificationFarmers(query).items
+    }
+
+    suspend fun previewAdminNotification(req: com.example.data.model.NotificationPreviewRequest): Result<com.example.data.model.NotificationPreviewResponse> = guarded {
+        service.previewAdminNotification(req)
+    }
+
+    suspend fun sendNotificationCampaign(req: com.example.data.model.CreateNotificationCampaignRequest): Result<com.example.data.model.CampaignDispatchResponse> = guarded {
+        service.sendNotificationCampaign(req)
+    }
+
+    suspend fun processScheduledCampaigns(): Result<com.example.data.model.ProcessScheduledResponse> = guarded {
+        service.processScheduledCampaigns()
+    }
+
+    suspend fun runCreditReminders(): Result<com.example.data.model.RunCreditRemindersResponse> = guarded {
+        service.runCreditReminders()
+    }
+
+    suspend fun sendOrderReadyNotification(farmerId: String, billId: String, billNumber: String): Result<Unit> = guarded {
+        service.sendOrderReadyNotification(com.example.data.model.OrderReadyNotifyRequest(farmerId, billId, billNumber))
+    }
+
+    suspend fun loadNotificationDeliveryLogs(status: String = "all"): Result<List<com.example.data.model.NotificationDeliveryLog>> = guarded {
+        service.getNotificationDeliveryLogs(status).items
+    }
+
+    suspend fun retryNotificationDelivery(logId: String): Result<com.example.data.model.RetryDeliveryResponse> = guarded {
+        service.retryNotificationDelivery(logId)
     }
 
     suspend fun loadFarmerPaymentIntents(): Result<List<com.example.data.model.FarmerPaymentIntent>> = guarded {
@@ -666,5 +784,73 @@ class AgroRepository {
 
     suspend fun syncOfflineBills(drafts: List<com.example.data.model.OfflineBillDraft>): Result<com.example.data.model.OfflineSyncResponse> = guarded {
         service.syncOfflineBills(com.example.data.model.OfflineSyncRequest(drafts))
+    }
+
+    suspend fun loadCreditCollectionDashboard(q: String = ""): Result<com.example.data.model.CreditCollectionDashboardResponse> = guarded {
+        service.getCreditCollectionDashboard(q)
+    }
+
+    suspend fun updateCreditStageConfig(stageKey: String, req: com.example.data.model.UpdateCreditStageRequest): Result<com.example.data.model.CreditStageConfig> = guarded {
+        service.updateCreditStageConfig(stageKey, req).stage
+    }
+
+    suspend fun saveCreditQuietHours(settings: com.example.data.model.CreditReminderSettings): Result<com.example.data.model.CreditReminderSettings> = guarded {
+        service.updateCreditQuietHours(settings).settings
+    }
+
+    suspend fun toggleFarmerRemindersPaused(farmerId: String, paused: Boolean, reason: String): Result<Unit> = guarded {
+        service.toggleFarmerRemindersPaused(farmerId, com.example.data.model.PauseFarmerRemindersRequest(paused, reason))
+        Unit
+    }
+
+    suspend fun runCreditReminderScheduler(force: Boolean): Result<com.example.data.model.RunCreditSchedulerResponse> = guarded {
+        service.runCreditReminderScheduler(com.example.data.model.RunCreditSchedulerRequest(force))
+    }
+
+    suspend fun retryCreditReminderSchedule(scheduleId: String): Result<com.example.data.model.RetryCreditScheduleResponse> = guarded {
+        service.retryCreditReminderSchedule(scheduleId)
+    }
+
+    // Phase 5: Digital Passbook, Bill Details, Corrections & Admin Control
+    suspend fun loadFarmerBillDetail(billId: String): Result<com.example.data.model.PassbookBillDetailResponse> = guarded {
+        service.getFarmerBillDetail(billId)
+    }
+
+    suspend fun submitCorrectionRequest(req: com.example.data.model.CreateCorrectionRequestBody): Result<com.example.data.model.AccountCorrectionRequest> = guarded {
+        service.createFarmerCorrectionRequest(req).request
+    }
+
+    suspend fun loadAdminFarmerPassbook(
+        farmerId: String,
+        mode: String = "all",
+        from: String? = null,
+        to: String? = null,
+        sort: String = "asc",
+    ): Result<com.example.data.model.FarmerPassbookResponse> = guarded {
+        service.getAdminFarmerPassbook(farmerId, mode, from?.ifBlank { null }, to?.ifBlank { null }, sort)
+    }
+
+    suspend fun recordAdminLedgerAdjustment(
+        farmerId: String,
+        req: com.example.data.model.AdminPassbookAdjustmentRequest,
+    ): Result<com.example.data.model.AdminPassbookAdjustmentResult> = guarded {
+        service.recordAdminLedgerAdjustment(farmerId, req).adjustment
+    }
+
+    suspend fun reverseLedgerEntry(entryId: String, reason: String): Result<Unit> = guarded {
+        service.reverseLedgerEntry(com.example.data.model.ReverseLedgerEntryRequest(entryId, reason))
+        Unit
+    }
+
+    suspend fun loadAdminCorrectionRequests(status: String = "all"): Result<List<com.example.data.model.AccountCorrectionRequest>> = guarded {
+        service.getAdminCorrectionRequests(status).items
+    }
+
+    suspend fun resolveAdminCorrectionRequest(
+        id: String,
+        status: String,
+        adminNotes: String,
+    ): Result<com.example.data.model.AccountCorrectionRequest> = guarded {
+        service.resolveAdminCorrectionRequest(id, com.example.data.model.ResolveCorrectionRequestBody(status, adminNotes)).request
     }
 }

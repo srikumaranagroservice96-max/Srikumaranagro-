@@ -60,6 +60,9 @@ import com.example.ui.theme.CreditGreen
 import com.example.ui.theme.DebitRed
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.FreshGreen
+import com.example.ui.theme.agroCreditInk
+import com.example.ui.theme.agroDebitInk
+import com.example.ui.theme.agroPrimaryButtonColors
 import com.example.ui.theme.StatusDueBg
 import com.example.ui.theme.StatusDueText
 import com.example.ui.theme.StatusPaidBg
@@ -168,7 +171,7 @@ fun AdminOfflineBillingPane(
                         Text(
                             "Matched: ${matchedFarmer.fullName} (${matchedFarmer.farmerCode})",
                             style = MaterialTheme.typography.bodySmall,
-                            color = CreditGreen,
+                            color = agroCreditInk(),
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
@@ -177,7 +180,7 @@ fun AdminOfflineBillingPane(
                         Text(
                             "No cached catalog yet. Connect once to download products for offline drafting.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = DebitRed,
+                            color = agroDebitInk(),
                         )
                     } else {
                         Text("Select Cached Product", style = MaterialTheme.typography.labelLarge)
@@ -238,7 +241,7 @@ fun AdminOfflineBillingPane(
                     }
 
                     localWarning?.let {
-                        Text(it, style = MaterialTheme.typography.bodySmall, color = DebitRed)
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = agroDebitInk())
                     }
 
                     if (draftLines.isNotEmpty()) {
@@ -299,7 +302,7 @@ fun AdminOfflineBillingPane(
                             notes = ""
                         },
                         enabled = farmerIdInput.isNotBlank() && draftLines.isNotEmpty(),
-                        colors = ButtonDefaults.buttonColors(containerColor = FreshGreen),
+                        colors = agroPrimaryButtonColors(),
                         modifier = Modifier.fillMaxWidth().height(52.dp).testTag("save_offline_draft_btn"),
                     ) { Text("Save Draft as Pending Sync") }
                 }
@@ -337,7 +340,7 @@ fun AdminOfflineBillingPane(
                             StatusBadge(d.syncStatus.replace('_', ' ').uppercase(), fg, bg)
                         }
                         if (d.serverBillNumber.isNotBlank()) {
-                            Text("Confirmed Bill: ${d.serverBillNumber}", style = MaterialTheme.typography.bodySmall, color = CreditGreen, fontWeight = FontWeight.Bold)
+                            Text("Confirmed Bill: ${d.serverBillNumber}", style = MaterialTheme.typography.bodySmall, color = agroCreditInk(), fontWeight = FontWeight.Bold)
                         }
                         if (d.errorMessage.isNotBlank()) {
                             Surface(shape = RoundedCornerShape(8.dp), color = StatusDueBg, modifier = Modifier.fillMaxWidth()) {

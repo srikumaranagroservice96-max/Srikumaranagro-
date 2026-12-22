@@ -41,7 +41,7 @@ sealed interface SessionState {
 enum class EntryStage { SPLASH, LANDING, AUTH }
 enum class FarmerTab { HOME, BILLS, ACCOUNT, PAY_NOW, PROFILE, VISITS }
 enum class FarmerOverlay { NONE, REWARDS, PASSBOOK, QR_ID, CERTIFICATES, NOTIFICATIONS }
-enum class AdminTab { OVERVIEW, POS, OFFLINE_BILLING, FARMERS, CREDIT, OVERDUE, INVENTORY, PURCHASES, SUPPLIERS, PRODUCTS, BILLING, PAYMENTS, CASH_BOOK, SHOP_CLOSING, COLLECTOR, VISITS, LOYALTY, WHATSAPP, QR_SCANNER, SELF_SERVICE_ADMIN, REPORTS, MASTER_REPORTS, ACCOUNTING_REPORTS, STOCK_REPORTS, STAFF, BRANCHES, AUDIT_LOGS, BACKUPS, SETTINGS }
+enum class AdminTab { OVERVIEW, POS, OFFLINE_BILLING, FARMERS, PASSBOOK, CREDIT, OVERDUE, CREDIT_COLLECTION, INVENTORY, PURCHASES, SUPPLIERS, PRODUCTS, BILLING, PAYMENTS, CASH_BOOK, SHOP_CLOSING, COLLECTOR, VISITS, LOYALTY, WHATSAPP, NOTIFICATIONS, QR_SCANNER, SELF_SERVICE_ADMIN, REPORTS, MASTER_REPORTS, ACCOUNTING_REPORTS, STOCK_REPORTS, STAFF, BRANCHES, AUDIT_LOGS, BACKUPS, SETTINGS }
 
 data class MainUiState(
     val language: AppLanguage = AppLanguage.ENGLISH,
@@ -74,9 +74,13 @@ data class MainUiState(
     val adminStaff: List<StaffUser> = emptyList(),
     val selectedAdminFarmerLedger: List<LedgerEntry> = emptyList(),
     val selectedAdminFarmerName: String? = null,
-    // Phase 2: WhatsApp & Statements
+    // Phase 2 & 4: WhatsApp, Templates, Statements & Delivery Automation
     val shopWhatsAppNumber: String = "",
     val whatsappMessages: List<com.example.data.model.WhatsAppMessageLog> = emptyList(),
+    val whatsAppOverview: com.example.data.model.WhatsAppOverviewResponse = com.example.data.model.WhatsAppOverviewResponse(),
+    val whatsAppTemplates: List<com.example.data.model.WhatsAppTemplateConfig> = emptyList(),
+    val whatsAppTypeFilter: String = "all",
+    val whatsAppStatusFilter: String = "all",
     val reminderSettings: com.example.data.model.ReminderSettings = com.example.data.model.ReminderSettings(),
     val lastCreatedBillId: String? = null,
     val lastCreatedBillNumber: String? = null,
@@ -136,12 +140,29 @@ data class MainUiState(
     val lastSyncedAt: String = "",
     val notificationsPage: Int = 1,
     val notificationsHasMore: Boolean = false,
+    val unreadNotificationsCount: Int = 0,
+    val notificationCategoryFilter: String = "all",
     val notificationPrefs: com.example.data.model.NotificationPreferences = com.example.data.model.NotificationPreferences(),
+    val registeredPushDevices: List<com.example.data.model.RegisteredPushDevice> = emptyList(),
+    val pushFcmConfigured: Boolean = false,
+    val pushDeviceStatus: String = "Checking…",
+    val adminNotificationsOverview: com.example.data.model.AdminNotificationsOverviewResponse = com.example.data.model.AdminNotificationsOverviewResponse(),
+    val adminNotificationLogs: List<com.example.data.model.NotificationDeliveryLog> = emptyList(),
+    val adminNotificationLogFilter: String = "all",
+    val notificationFarmerSearchResults: List<com.example.data.model.NotificationFarmerMatch> = emptyList(),
+    val notificationPreview: com.example.data.model.NotificationPreviewResponse? = null,
     val paymentIntents: List<com.example.data.model.FarmerPaymentIntent> = emptyList(),
     val offlineCatalog: List<com.example.data.model.OfflineCatalogItem> = emptyList(),
     val offlineCatalogSnapshotAt: String = "",
     val offlineBillDrafts: List<com.example.data.model.OfflineBillDraft> = emptyList(),
     val appUpdateVersion: String? = null,
+    // Phase 3: Automated Credit Reminder System & Collection Hub
+    val farmerAccountSummary: com.example.data.model.FarmerAccountSummary? = null,
+    val creditCollectionDashboard: com.example.data.model.CreditCollectionDashboardResponse = com.example.data.model.CreditCollectionDashboardResponse(),
+    // Phase 5: Farmer Digital Passbook, Bill-Wise Details, Verification & Admin Control
+    val selectedPassbookBillDetail: com.example.data.model.PassbookBillDetailResponse? = null,
+    val adminSelectedPassbook: com.example.data.model.FarmerPassbookResponse? = null,
+    val adminCorrectionRequests: List<com.example.data.model.AccountCorrectionRequest> = emptyList(),
 )
 
 class AgroViewModel(application: Application) : AndroidViewModel(application) {
@@ -464,8 +485,13 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
     private fun performSignOut(expiredMessage: String?) {
         otpTimerJob?.cancel()
         val hadActiveSession = _uiState.value.session !is SessionState.Unauthenticated
+        val cachedPushToken = com.example.push.PushTokenManager.getLocalToken(getApplication())
+        com.example.push.PushTokenManager.clearRegistrationFlag(getApplication())
         if (hadActiveSession && expiredMessage == null) {
             viewModelScope.launch {
+                if (!cachedPushToken.isNullOrBlank()) {
+                    runCatching { repository.unregisterPushDevice(cachedPushToken) }
+                }
                 runCatching { repository.logoutWithCapturedToken() }
             }
         } else {
@@ -494,6 +520,7 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         session = SessionState.FarmerSignedIn(dash.farmer),
                         latestBill = dash.latestBill,
+                        farmerAccountSummary = dash.accountSummary,
                     )
                 }
             }
@@ -540,14 +567,22 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }
-            repository.loadNotificationsPaged(1, 20).onSuccess { pg ->
+            val activeCategory = _uiState.value.notificationCategoryFilter
+            repository.loadNotificationsPaged(1, 20, activeCategory).onSuccess { pg ->
                 val freshUnread = pg.items.filter { !it.isRead && notifiedIds.add(it.id) }
                 freshUnread.take(2).forEach { n ->
                     com.example.util.LocalNotificationHelper.showAlert(
-                        getApplication(),
-                        n.id.hashCode(),
-                        n.title,
-                        n.message,
+                        context = getApplication(),
+                        id = n.id.hashCode(),
+                        title = n.title,
+                        body = n.message,
+                        eventType = n.eventType,
+                        notificationId = n.id,
+                        category = n.category,
+                        targetType = n.targetType.orEmpty(),
+                        targetId = n.targetId.orEmpty(),
+                        actionLabel = n.actionLabel.orEmpty(),
+                        highPriority = n.priority.equals("high", ignoreCase = true),
                     )
                 }
                 _uiState.update {
@@ -555,18 +590,31 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
                         notifications = pg.items,
                         notificationsPage = pg.page,
                         notificationsHasMore = pg.hasMore,
+                        unreadNotificationsCount = pg.unreadCount,
                     )
                 }
             }
             repository.loadNotificationPreferences().onSuccess { prefs ->
                 _uiState.update { it.copy(notificationPrefs = prefs) }
             }
+            repository.loadFarmerPushDevices().onSuccess { resp ->
+                _uiState.update {
+                    it.copy(
+                        registeredPushDevices = resp.items,
+                        pushFcmConfigured = resp.fcmConfigured,
+                    )
+                }
+            }
+            syncPushToken(silent = true)
             repository.loadFarmerPaymentIntents().onSuccess { intents ->
                 _uiState.update { it.copy(paymentIntents = intents) }
             }
             repository.loadPwaVersion().onSuccess { pv ->
-                if (pv.version.isNotBlank() && pv.version != "1.0.0") {
-                    _uiState.update { it.copy(appUpdateVersion = pv.version) }
+                _uiState.update {
+                    it.copy(
+                        pushFcmConfigured = pv.fcmConfigured || it.pushFcmConfigured,
+                        appUpdateVersion = if (pv.version.isNotBlank() && pv.version != "1.0.0") pv.version else it.appUpdateVersion,
+                    )
                 }
             }
             // Persist encrypted offline snapshot for Farmer offline account viewing
@@ -650,7 +698,13 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
             if (role == UserRole.MASTER_ADMIN || role == UserRole.BILLING_STAFF) {
                 repository.loadFarmers().onSuccess { list -> _uiState.update { it.copy(adminFarmers = list) } }
                 repository.loadProducts().onSuccess { list -> _uiState.update { it.copy(adminProducts = list) } }
-                repository.loadWhatsAppMessages().onSuccess { list -> _uiState.update { it.copy(whatsappMessages = list) } }
+                val waState = _uiState.value
+                repository.loadWhatsAppMessages(waState.whatsAppTypeFilter, waState.whatsAppStatusFilter)
+                    .onSuccess { list -> _uiState.update { it.copy(whatsappMessages = list) } }
+                repository.loadWhatsAppOverview()
+                    .onSuccess { ov -> _uiState.update { it.copy(whatsAppOverview = ov) } }
+                repository.loadWhatsAppTemplates()
+                    .onSuccess { tpls -> _uiState.update { it.copy(whatsAppTemplates = tpls) } }
                 repository.loadReminderSettings().onSuccess { cfg -> _uiState.update { it.copy(reminderSettings = cfg) } }
                 repository.loadCreditOverrides().onSuccess { list -> _uiState.update { it.copy(creditOverrides = list) } }
                 repository.loadOverdueBills().onSuccess { list -> _uiState.update { it.copy(overdueBills = list) } }
@@ -695,6 +749,14 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
                     .onSuccess { cfg -> _uiState.update { it.copy(masterSettings = cfg) } }
                 repository.loadAdminPhase9Overview()
                     .onSuccess { p9 -> _uiState.update { it.copy(adminPhase9Overview = p9) } }
+                repository.loadAdminNotificationsOverview()
+                    .onSuccess { ov -> _uiState.update { it.copy(adminNotificationsOverview = ov) } }
+                repository.loadNotificationDeliveryLogs(_uiState.value.adminNotificationLogFilter)
+                    .onSuccess { logs -> _uiState.update { it.copy(adminNotificationLogs = logs) } }
+            }
+            if (role == UserRole.MASTER_ADMIN || role == UserRole.BRANCH_MANAGER || role == UserRole.COLLECTION_STAFF) {
+                repository.loadCreditCollectionDashboard()
+                    .onSuccess { cc -> _uiState.update { it.copy(creditCollectionDashboard = cc) } }
             }
             if (role == UserRole.MASTER_ADMIN || role == UserRole.BRANCH_MANAGER || role == UserRole.BILLING_STAFF) {
                 repository.loadOfflineCatalog().onSuccess { cat ->
@@ -912,10 +974,51 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun sendStatementOnWhatsApp(farmerId: String, periodLabel: String) {
+    fun refreshWhatsAppHub(
+        type: String = _uiState.value.whatsAppTypeFilter,
+        status: String = _uiState.value.whatsAppStatusFilter,
+        q: String = "",
+    ) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null, whatsAppTypeFilter = type, whatsAppStatusFilter = status) }
+            repository.loadWhatsAppOverview()
+                .onSuccess { ov -> _uiState.update { it.copy(whatsAppOverview = ov) } }
+            repository.loadWhatsAppTemplates()
+                .onSuccess { tpls -> _uiState.update { it.copy(whatsAppTemplates = tpls) } }
+            repository.loadWhatsAppMessages(type, status, q.trim())
+                .onSuccess { list -> _uiState.update { it.copy(isLoading = false, whatsappMessages = list) } }
+                .onFailure { err -> _uiState.update { it.copy(isLoading = false, errorMessage = err.message) } }
+        }
+    }
+
+    fun sendPaymentReceiptOnWhatsApp(paymentId: String) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-            repository.sendStatementOnWhatsApp(farmerId, periodLabel)
+            repository.sendPaymentReceiptOnWhatsApp(paymentId)
+                .onSuccess { log ->
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            whatsappMessages = listOf(log) + it.whatsappMessages,
+                            statusMessage = "WhatsApp payment receipt status: ${log.status}",
+                        )
+                    }
+                    repository.loadWhatsAppOverview().onSuccess { ov -> _uiState.update { it.copy(whatsAppOverview = ov) } }
+                }
+                .onFailure { err -> _uiState.update { it.copy(isLoading = false, errorMessage = err.message) } }
+        }
+    }
+
+    fun sendStatementOnWhatsApp(
+        farmerId: String,
+        periodLabel: String,
+        statementType: String = "monthly",
+        fromDate: String? = null,
+        toDate: String? = null,
+    ) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            repository.sendStatementOnWhatsApp(farmerId, periodLabel, statementType, fromDate, toDate)
                 .onSuccess { log ->
                     _uiState.update {
                         it.copy(
@@ -924,6 +1027,73 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
                             statusMessage = "WhatsApp statement status: ${log.status}",
                         )
                     }
+                    repository.loadWhatsAppOverview().onSuccess { ov -> _uiState.update { it.copy(whatsAppOverview = ov) } }
+                }
+                .onFailure { err -> _uiState.update { it.copy(isLoading = false, errorMessage = err.message) } }
+        }
+    }
+
+    fun sendManualWhatsApp(farmerId: String, message: String, templateKey: String = "manual_custom") {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            repository.sendManualWhatsApp(farmerId, message, templateKey)
+                .onSuccess { log ->
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            whatsappMessages = listOf(log) + it.whatsappMessages,
+                            statusMessage = "WhatsApp message status: ${log.status}",
+                        )
+                    }
+                    repository.loadWhatsAppOverview().onSuccess { ov -> _uiState.update { it.copy(whatsAppOverview = ov) } }
+                }
+                .onFailure { err -> _uiState.update { it.copy(isLoading = false, errorMessage = err.message) } }
+        }
+    }
+
+    fun sendBulkWhatsApp(
+        req: com.example.data.model.SendWhatsAppBulkRequest,
+        onDone: (com.example.data.model.SendWhatsAppBulkResponse) -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            repository.sendBulkWhatsApp(req)
+                .onSuccess { res ->
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            statusMessage = "Bulk send finished: ${res.sentCount} sent, ${res.failedCount} failed, ${res.skippedCount} skipped.",
+                        )
+                    }
+                    onDone(res)
+                    refreshWhatsAppHub()
+                }
+                .onFailure { err -> _uiState.update { it.copy(isLoading = false, errorMessage = err.message) } }
+        }
+    }
+
+    fun updateWhatsAppTemplate(
+        templateKey: String,
+        req: com.example.data.model.UpdateWhatsAppTemplateRequest,
+    ) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            repository.updateWhatsAppTemplate(templateKey, req)
+                .onSuccess { updated ->
+                    _uiState.update { state ->
+                        val exists = state.whatsAppTemplates.any { it.templateKey == updated.templateKey }
+                        val nextList = if (exists) {
+                            state.whatsAppTemplates.map { if (it.templateKey == updated.templateKey) updated else it }
+                        } else {
+                            state.whatsAppTemplates + updated
+                        }
+                        state.copy(
+                            isLoading = false,
+                            whatsAppTemplates = nextList,
+                            statusMessage = "Template ${updated.templateKey} saved.",
+                        )
+                    }
+                    repository.loadWhatsAppOverview().onSuccess { ov -> _uiState.update { it.copy(whatsAppOverview = ov) } }
                 }
                 .onFailure { err -> _uiState.update { it.copy(isLoading = false, errorMessage = err.message) } }
         }
@@ -1657,11 +1827,131 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun loadFarmerPassbook(from: String? = null, to: String? = null) {
+    fun loadFarmerPassbook(
+        from: String? = null,
+        to: String? = null,
+        mode: String = "all",
+        sort: String = "asc",
+    ) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-            repository.loadFarmerPassbook(from, to)
+            repository.loadFarmerPassbook(from, to, mode, sort)
                 .onSuccess { pb -> _uiState.update { it.copy(isLoading = false, farmerPassbook = pb) } }
+                .onFailure { err -> _uiState.update { it.copy(isLoading = false, errorMessage = err.message) } }
+        }
+    }
+
+    fun openPassbookBillDetail(billId: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            repository.loadFarmerBillDetail(billId)
+                .onSuccess { detail -> _uiState.update { it.copy(isLoading = false, selectedPassbookBillDetail = detail) } }
+                .onFailure { err -> _uiState.update { it.copy(isLoading = false, errorMessage = err.message) } }
+        }
+    }
+
+    fun clearPassbookBillDetail() {
+        _uiState.update { it.copy(selectedPassbookBillDetail = null) }
+    }
+
+    fun submitFarmerCorrectionRequest(req: com.example.data.model.CreateCorrectionRequestBody, onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            repository.submitCorrectionRequest(req)
+                .onSuccess { created ->
+                    _uiState.update { state ->
+                        state.copy(
+                            isLoading = false,
+                            farmerPassbook = state.farmerPassbook.copy(
+                                correctionRequests = listOf(created) + state.farmerPassbook.correctionRequests,
+                            ),
+                            statusMessage = "Verification request ${created.requestCode} submitted to Sri Kumaran Agro Service.",
+                        )
+                    }
+                    onDone()
+                }
+                .onFailure { err -> _uiState.update { it.copy(isLoading = false, errorMessage = err.message) } }
+        }
+    }
+
+    fun openAdminFarmerPassbook(
+        farmerId: String,
+        mode: String = "all",
+        from: String? = null,
+        to: String? = null,
+        sort: String = "asc",
+    ) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null, adminTab = AdminTab.PASSBOOK) }
+            repository.loadAdminFarmerPassbook(farmerId, mode, from, to, sort)
+                .onSuccess { pb -> _uiState.update { it.copy(isLoading = false, adminSelectedPassbook = pb) } }
+                .onFailure { err -> _uiState.update { it.copy(isLoading = false, errorMessage = err.message) } }
+            loadAdminCorrectionRequests()
+        }
+    }
+
+    fun loadAdminCorrectionRequests(status: String = "all") {
+        viewModelScope.launch {
+            repository.loadAdminCorrectionRequests(status)
+                .onSuccess { list -> _uiState.update { it.copy(adminCorrectionRequests = list) } }
+        }
+    }
+
+    fun recordAdminLedgerAdjustment(
+        farmerId: String,
+        req: com.example.data.model.AdminPassbookAdjustmentRequest,
+        onDone: () -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            repository.recordAdminLedgerAdjustment(farmerId, req)
+                .onSuccess { adj ->
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            statusMessage = if (adj.duplicate) {
+                                "Duplicate adjustment ignored (${adj.referenceNumber})."
+                            } else {
+                                "Adjustment ${adj.referenceNumber} recorded. Updated balance: ₹${"%.2f".format(adj.balanceAfter)}."
+                            },
+                        )
+                    }
+                    openAdminFarmerPassbook(farmerId)
+                    refreshAdminAll()
+                    onDone()
+                }
+                .onFailure { err -> _uiState.update { it.copy(isLoading = false, errorMessage = err.message) } }
+        }
+    }
+
+    fun reverseAdminLedgerEntry(farmerId: String, entryId: String, reason: String, onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            repository.reverseLedgerEntry(entryId, reason)
+                .onSuccess {
+                    _uiState.update { it.copy(isLoading = false, statusMessage = "Audited reversal posted & farmer notified.") }
+                    openAdminFarmerPassbook(farmerId)
+                    refreshAdminAll()
+                    onDone()
+                }
+                .onFailure { err -> _uiState.update { it.copy(isLoading = false, errorMessage = err.message) } }
+        }
+    }
+
+    fun resolveAdminCorrectionRequest(id: String, status: String, notes: String, onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            repository.resolveAdminCorrectionRequest(id, status, notes)
+                .onSuccess { updated ->
+                    _uiState.update { state ->
+                        state.copy(
+                            isLoading = false,
+                            adminCorrectionRequests = state.adminCorrectionRequests.map { if (it.id == updated.id) updated else it },
+                            statusMessage = "Request ${updated.requestCode} marked ${updated.status}.",
+                        )
+                    }
+                    onDone()
+                }
                 .onFailure { err -> _uiState.update { it.copy(isLoading = false, errorMessage = err.message) } }
         }
     }
@@ -1849,12 +2139,378 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
         if (!st.notificationsHasMore || st.isLoading) return
         val nextPage = st.notificationsPage + 1
         viewModelScope.launch {
-            repository.loadNotificationsPaged(nextPage, 20).onSuccess { pg ->
+            repository.loadNotificationsPaged(nextPage, 20, st.notificationCategoryFilter).onSuccess { pg ->
                 _uiState.update {
                     val merged = (it.notifications + pg.items).distinctBy { n -> n.id }
-                    it.copy(notifications = merged, notificationsPage = pg.page, notificationsHasMore = pg.hasMore)
+                    it.copy(
+                        notifications = merged,
+                        notificationsPage = pg.page,
+                        notificationsHasMore = pg.hasMore,
+                        unreadNotificationsCount = pg.unreadCount,
+                    )
                 }
             }
+        }
+    }
+
+    fun filterNotificationsByCategory(category: String) {
+        _uiState.update { it.copy(notificationCategoryFilter = category) }
+        viewModelScope.launch {
+            repository.loadNotificationsPaged(1, 20, category).onSuccess { pg ->
+                _uiState.update {
+                    it.copy(
+                        notifications = pg.items,
+                        notificationsPage = pg.page,
+                        notificationsHasMore = pg.hasMore,
+                        unreadNotificationsCount = pg.unreadCount,
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(errorMessage = err.message) }
+            }
+        }
+    }
+
+    fun markAllNotificationsRead() {
+        viewModelScope.launch {
+            repository.markAllNotificationsRead()
+                .onSuccess {
+                    _uiState.update { st ->
+                        st.copy(
+                            notifications = st.notifications.map { it.copy(isRead = true) },
+                            unreadNotificationsCount = 0,
+                            statusMessage = "All notifications marked as read.",
+                        )
+                    }
+                }
+                .onFailure { err -> _uiState.update { it.copy(errorMessage = err.message) } }
+        }
+    }
+
+    fun deleteNotification(id: String) {
+        viewModelScope.launch {
+            repository.deleteFarmerNotification(id)
+                .onSuccess {
+                    _uiState.update { st ->
+                        val removed = st.notifications.firstOrNull { it.id == id }
+                        val nextUnread = if (removed != null && !removed.isRead) {
+                            (st.unreadNotificationsCount - 1).coerceAtLeast(0)
+                        } else {
+                            st.unreadNotificationsCount
+                        }
+                        st.copy(
+                            notifications = st.notifications.filterNot { it.id == id },
+                            unreadNotificationsCount = nextUnread,
+                        )
+                    }
+                }
+                .onFailure { err -> _uiState.update { it.copy(errorMessage = err.message) } }
+        }
+    }
+
+    fun clearAllNotifications() {
+        viewModelScope.launch {
+            repository.clearFarmerNotifications()
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            notifications = emptyList(),
+                            notificationsPage = 1,
+                            notificationsHasMore = false,
+                            unreadNotificationsCount = 0,
+                            statusMessage = "Notification history cleared.",
+                        )
+                    }
+                }
+                .onFailure { err -> _uiState.update { it.copy(errorMessage = err.message) } }
+        }
+    }
+
+    fun handleNotificationTap(targetType: String?, targetId: String?, notificationId: String?) {
+        if (!notificationId.isNullOrBlank()) {
+            markNotificationRead(notificationId)
+        }
+        val normalizedTarget = targetType?.trim()?.lowercase().orEmpty()
+        when (normalizedTarget) {
+            "bill" -> {
+                val matched = if (!targetId.isNullOrBlank()) {
+                    _uiState.value.bills.firstOrNull { it.id == targetId || it.billNumber == targetId }
+                } else null
+                _uiState.update {
+                    it.copy(
+                        activeFarmerOverlay = FarmerOverlay.NONE,
+                        farmerTab = FarmerTab.BILLS,
+                        selectedBill = matched,
+                    )
+                }
+            }
+            "payment", "account" -> {
+                _uiState.update {
+                    it.copy(
+                        activeFarmerOverlay = FarmerOverlay.NONE,
+                        farmerTab = FarmerTab.ACCOUNT,
+                        selectedBill = null,
+                    )
+                }
+            }
+            "field_visit" -> {
+                _uiState.update {
+                    it.copy(
+                        activeFarmerOverlay = FarmerOverlay.NONE,
+                        farmerTab = FarmerTab.VISITS,
+                        selectedBill = null,
+                    )
+                }
+            }
+            "offer" -> {
+                _uiState.update {
+                    it.copy(
+                        activeFarmerOverlay = FarmerOverlay.REWARDS,
+                        selectedBill = null,
+                    )
+                }
+            }
+            else -> {
+                _uiState.update { it.copy(activeFarmerOverlay = FarmerOverlay.NOTIFICATIONS) }
+            }
+        }
+    }
+
+    fun syncPushToken(silent: Boolean = false) {
+        val session = _uiState.value.session as? SessionState.FarmerSignedIn ?: return
+        val context = getApplication<Application>().applicationContext
+        val capability = com.example.push.PushTokenManager.capability(context)
+        if (capability == com.example.push.PushTokenManager.PushCapability.CONFIG_MISSING) {
+            _uiState.update {
+                it.copy(
+                    pushDeviceStatus = "FCM setup pending (add google-services.json and Render FCM credentials).",
+                    statusMessage = if (!silent) "In-app notifications active. Add google-services.json for background push." else it.statusMessage,
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            val token = com.example.push.PushTokenManager.fetchCurrentToken(context)
+            if (token.isNullOrBlank()) {
+                _uiState.update {
+                    it.copy(
+                        pushDeviceStatus = "Unable to obtain FCM token on this device.",
+                        errorMessage = if (!silent) "Could not register device for push alerts." else it.errorMessage,
+                    )
+                }
+                return@launch
+            }
+            val req = com.example.data.model.PushSubscribeRequest(
+                channel = "fcm_android",
+                endpoint = token,
+                deviceToken = token,
+                platform = "android",
+                appVersion = com.example.push.PushTokenManager.appVersionName(),
+                deviceLabel = com.example.push.PushTokenManager.deviceLabel(),
+            )
+            repository.registerPushDevice(req)
+                .onSuccess {
+                    com.example.push.PushTokenManager.markRegisteredForUser(context, session.farmer.id)
+                    val devices = repository.loadFarmerPushDevices().getOrNull()
+                    _uiState.update {
+                        it.copy(
+                            pushDeviceStatus = if (_uiState.value.pushFcmConfigured || devices?.fcmConfigured == true) {
+                                "Push registered & live"
+                            } else {
+                                "Device registered (awaiting Render FCM credentials)"
+                            },
+                            registeredPushDevices = devices?.items ?: it.registeredPushDevices,
+                            pushFcmConfigured = devices?.fcmConfigured ?: it.pushFcmConfigured,
+                            statusMessage = if (!silent) "Device registered for push notifications." else it.statusMessage,
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            pushDeviceStatus = "Sync failed: ${err.message ?: "Network error"}",
+                            errorMessage = if (!silent) err.message else it.errorMessage,
+                        )
+                    }
+                }
+        }
+    }
+
+    fun refreshAdminNotifications(logStatus: String = _uiState.value.adminNotificationLogFilter) {
+        val role = (_uiState.value.session as? SessionState.StaffSignedIn)?.role ?: return
+        if (role != UserRole.MASTER_ADMIN && role != UserRole.BRANCH_MANAGER) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, adminNotificationLogFilter = logStatus, errorMessage = null) }
+            repository.loadAdminNotificationsOverview()
+                .onSuccess { ov -> _uiState.update { it.copy(adminNotificationsOverview = ov) } }
+                .onFailure { err -> _uiState.update { it.copy(errorMessage = err.message) } }
+            repository.loadNotificationDeliveryLogs(logStatus)
+                .onSuccess { logs -> _uiState.update { it.copy(adminNotificationLogs = logs) } }
+            _uiState.update { it.copy(isLoading = false) }
+        }
+    }
+
+    fun toggleAdminNotificationCategory(categoryKey: String, isEnabled: Boolean, pushEnabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateNotificationCategory(categoryKey, isEnabled, pushEnabled)
+                .onSuccess { updated ->
+                    _uiState.update { st ->
+                        val nextCats = st.adminNotificationsOverview.categories.map {
+                            if (it.categoryKey == updated.categoryKey) updated else it
+                        }
+                        st.copy(
+                            adminNotificationsOverview = st.adminNotificationsOverview.copy(categories = nextCats),
+                            statusMessage = "Updated ${updated.displayName}.",
+                        )
+                    }
+                }
+                .onFailure { err -> _uiState.update { it.copy(errorMessage = err.message) } }
+        }
+    }
+
+    fun saveAdminReminderSchedule(settings: com.example.data.model.ReminderScheduleSettings) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            repository.saveReminderSchedule(settings)
+                .onSuccess { saved ->
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            adminNotificationsOverview = it.adminNotificationsOverview.copy(reminderSettings = saved),
+                            statusMessage = "Credit reminder schedule saved.",
+                        )
+                    }
+                }
+                .onFailure { err -> _uiState.update { it.copy(isLoading = false, errorMessage = err.message) } }
+        }
+    }
+
+    fun saveAdminNotificationBranding(branding: com.example.data.model.NotificationBrandingSettings) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            repository.saveNotificationBranding(branding)
+                .onSuccess { saved ->
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            adminNotificationsOverview = it.adminNotificationsOverview.copy(branding = saved),
+                            statusMessage = "Notification branding updated.",
+                        )
+                    }
+                }
+                .onFailure { err -> _uiState.update { it.copy(isLoading = false, errorMessage = err.message) } }
+        }
+    }
+
+    fun searchNotificationFarmers(query: String) {
+        viewModelScope.launch {
+            repository.searchNotificationFarmers(query.trim())
+                .onSuccess { items -> _uiState.update { it.copy(notificationFarmerSearchResults = items) } }
+                .onFailure { err -> _uiState.update { it.copy(errorMessage = err.message) } }
+        }
+    }
+
+    fun previewAdminNotification(req: com.example.data.model.NotificationPreviewRequest) {
+        if (req.title.isBlank() && req.message.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "Enter a title or message to preview.") }
+            return
+        }
+        viewModelScope.launch {
+            repository.previewAdminNotification(req)
+                .onSuccess { preview -> _uiState.update { it.copy(notificationPreview = preview) } }
+                .onFailure { err -> _uiState.update { it.copy(errorMessage = err.message) } }
+        }
+    }
+
+    fun clearNotificationPreview() {
+        _uiState.update { it.copy(notificationPreview = null) }
+    }
+
+    fun processScheduledNotificationCampaigns() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            repository.processScheduledCampaigns()
+                .onSuccess { resp ->
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            statusMessage = "Scheduled check complete: ${resp.processed} campaign(s) processed, ${resp.sentTotal} notification(s) sent.",
+                        )
+                    }
+                    refreshAdminNotifications()
+                }
+                .onFailure { err -> _uiState.update { it.copy(isLoading = false, errorMessage = err.message) } }
+        }
+    }
+
+    fun sendAdminNotificationCampaign(req: com.example.data.model.CreateNotificationCampaignRequest, onSuccess: () -> Unit = {}) {
+        if (req.title.isBlank() || req.message.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "Enter both notification title and message.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            repository.sendNotificationCampaign(req)
+                .onSuccess { resp ->
+                    val msg = if (resp.scheduled) {
+                        "Notification scheduled for ${resp.targetCount} farmer(s)."
+                    } else {
+                        "Campaign sent: ${resp.sentCount} delivered, ${resp.failedCount} failed, ${resp.skippedCount} skipped."
+                    }
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            statusMessage = msg,
+                            notificationPreview = null,
+                        )
+                    }
+                    refreshAdminNotifications()
+                    onSuccess()
+                }
+                .onFailure { err -> _uiState.update { it.copy(isLoading = false, errorMessage = err.message) } }
+        }
+    }
+
+    fun runAdminCreditReminders() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            repository.runCreditReminders()
+                .onSuccess { resp ->
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            statusMessage = "Credit reminders run: ${resp.sentCount} sent, ${resp.skippedCount} skipped (${resp.eligible} eligible).",
+                        )
+                    }
+                    refreshAdminNotifications()
+                }
+                .onFailure { err -> _uiState.update { it.copy(isLoading = false, errorMessage = err.message) } }
+        }
+    }
+
+    fun sendOrderReadyAlert(farmerId: String, billId: String, billNumber: String) {
+        viewModelScope.launch {
+            repository.sendOrderReadyNotification(farmerId, billId, billNumber)
+                .onSuccess {
+                    _uiState.update { it.copy(statusMessage = "Order Ready alert queued for bill $billNumber.") }
+                    refreshAdminNotifications()
+                }
+                .onFailure { err -> _uiState.update { it.copy(errorMessage = err.message) } }
+        }
+    }
+
+    fun retryAdminNotificationLog(logId: String) {
+        viewModelScope.launch {
+            repository.retryNotificationDelivery(logId)
+                .onSuccess { resp ->
+                    _uiState.update {
+                        it.copy(
+                            statusMessage = if (resp.success) "Retry delivered successfully." else "Retry attempted (still failed).",
+                        )
+                    }
+                    refreshAdminNotifications()
+                }
+                .onFailure { err -> _uiState.update { it.copy(errorMessage = err.message) } }
         }
     }
 
@@ -1980,6 +2636,95 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
                 .onFailure { err ->
                     _uiState.update { it.copy(isLoading = false, errorMessage = "Sync failed: ${err.message}. Drafts preserved.") }
                 }
+        }
+    }
+
+    // ─── Phase 3: Automated Credit Reminder System & Collection Hub ──────────
+    fun refreshCreditCollectionDashboard(q: String = "") {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            repository.loadCreditCollectionDashboard(q)
+                .onSuccess { cc ->
+                    _uiState.update { it.copy(isLoading = false, creditCollectionDashboard = cc) }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(isLoading = false, errorMessage = err.message) }
+                }
+        }
+    }
+
+    fun updateCreditStageConfig(stageKey: String, req: com.example.data.model.UpdateCreditStageRequest) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            repository.updateCreditStageConfig(stageKey, req)
+                .onSuccess {
+                    _uiState.update { it.copy(isLoading = false, statusMessage = "Reminder stage '$stageKey' updated.") }
+                    refreshCreditCollectionDashboard()
+                }
+                .onFailure { err -> _uiState.update { it.copy(isLoading = false, errorMessage = err.message) } }
+        }
+    }
+
+    fun saveCreditQuietHours(settings: com.example.data.model.CreditReminderSettings) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            repository.saveCreditQuietHours(settings)
+                .onSuccess {
+                    _uiState.update { it.copy(isLoading = false, statusMessage = "Scheduler & quiet hours settings saved (Asia/Kolkata).") }
+                    refreshCreditCollectionDashboard()
+                }
+                .onFailure { err -> _uiState.update { it.copy(isLoading = false, errorMessage = err.message) } }
+        }
+    }
+
+    fun toggleFarmerRemindersPaused(farmerId: String, paused: Boolean, reason: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            repository.toggleFarmerRemindersPaused(farmerId, paused, reason)
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            statusMessage = if (paused) "Credit reminders paused for farmer." else "Credit reminders resumed for farmer.",
+                        )
+                    }
+                    refreshCreditCollectionDashboard()
+                }
+                .onFailure { err -> _uiState.update { it.copy(isLoading = false, errorMessage = err.message) } }
+        }
+    }
+
+    fun runCreditReminderScheduler(force: Boolean) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            repository.runCreditReminderScheduler(force)
+                .onSuccess { r ->
+                    val msg = when {
+                        r.quietHoursSkipped -> "Skipped: currently inside quiet hours (Asia/Kolkata)."
+                        r.skipped -> r.reason ?: "Scheduler run skipped."
+                        else -> "Scheduler run done: ${r.sentCount} sent, ${r.skippedCount} skipped, ${r.cancelledPaidCount} paid/cancelled, ${r.failedCount} failed."
+                    }
+                    _uiState.update { it.copy(isLoading = false, statusMessage = msg) }
+                    refreshCreditCollectionDashboard()
+                }
+                .onFailure { err -> _uiState.update { it.copy(isLoading = false, errorMessage = err.message) } }
+        }
+    }
+
+    fun retryCreditSchedule(scheduleId: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            repository.retryCreditReminderSchedule(scheduleId)
+                .onSuccess { r ->
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            statusMessage = r.message ?: if (r.success) "Reminder retried successfully." else "Retry processed (status: ${r.status ?: "updated"}).",
+                        )
+                    }
+                    refreshCreditCollectionDashboard()
+                }
+                .onFailure { err -> _uiState.update { it.copy(isLoading = false, errorMessage = err.message) } }
         }
     }
 }

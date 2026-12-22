@@ -2,11 +2,17 @@ package com.example.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ButtonColors
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Shapes
+import androidx.compose.material3.TextFieldColors
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
@@ -35,24 +41,26 @@ private val LightAgroColors = lightColorScheme(
     onErrorContainer = StatusDueText,
 )
 
+val LocalIsDarkTheme = staticCompositionLocalOf { false }
+
 private val DarkAgroColors = darkColorScheme(
     primary = DarkPrimary,
     onPrimary = DarkOnPrimary,
     primaryContainer = ForestGreen,
     onPrimaryContainer = SoftMintContainer,
-    secondary = FreshGreen,
-    onSecondary = PureWhite,
+    secondary = DarkPrimary,
+    onSecondary = DarkOnPrimary,
     secondaryContainer = DarkSurfaceHigh,
     onSecondaryContainer = DarkInk,
-    tertiary = HarvestGold,
-    onTertiary = PureWhite,
+    tertiary = Color(0xFFFBBF24),
+    onTertiary = Color(0xFF451A03),
     background = DarkBackground,
     onBackground = DarkInk,
     surface = DarkSurface,
     onSurface = DarkInk,
     surfaceVariant = DarkSurfaceHigh,
     onSurfaceVariant = DarkSecondaryInk,
-    outline = DarkBorder,
+    outline = Color(0xFF3E634B),
     outlineVariant = DarkBorder,
     error = Color(0xFFF87171),
     errorContainer = Color(0xFF450A0A),
@@ -74,10 +82,67 @@ fun SriKumaranAgroTheme(
     content: @Composable () -> Unit,
 ) {
     val colorScheme = if (darkTheme) DarkAgroColors else LightAgroColors
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = buildAgroTypography(isTamil = isTamil),
-        shapes = AgroShapes,
-        content = content,
-    )
+    CompositionLocalProvider(LocalIsDarkTheme provides darkTheme) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = buildAgroTypography(isTamil = isTamil),
+            shapes = AgroShapes,
+            content = content,
+        )
+    }
 }
+
+@Composable
+fun agroPrimaryButtonColors(): ButtonColors = ButtonDefaults.buttonColors(
+    containerColor = ForestGreen,
+    contentColor = PureWhite,
+    disabledContainerColor = DisabledButtonBg,
+    disabledContentColor = DisabledButtonInk,
+)
+
+@Composable
+fun agroDangerButtonColors(): ButtonColors = ButtonDefaults.buttonColors(
+    containerColor = DangerButtonBg,
+    contentColor = PureWhite,
+    disabledContainerColor = DisabledButtonBg,
+    disabledContentColor = DisabledButtonInk,
+)
+
+@Composable
+fun agroCreditInk(): Color = if (LocalIsDarkTheme.current) DarkCreditInk else CreditGreen
+
+@Composable
+fun agroDebitInk(): Color = if (LocalIsDarkTheme.current) DarkDebitInk else DebitRed
+
+@Composable
+fun agroWarningInk(): Color = if (LocalIsDarkTheme.current) DarkWarningInk else StatusPartialText
+
+@Composable
+fun agroLightFieldColors(): TextFieldColors = OutlinedTextFieldDefaults.colors(
+    focusedTextColor = PrimaryInk,
+    unfocusedTextColor = PrimaryInk,
+    disabledTextColor = SecondaryInk,
+    errorTextColor = StatusDueText,
+    focusedContainerColor = PureWhite,
+    unfocusedContainerColor = LightInputBg,
+    disabledContainerColor = Color(0xFFEEF3EF),
+    cursorColor = ForestGreen,
+    focusedBorderColor = ForestGreen,
+    unfocusedBorderColor = LightInputBorder,
+    disabledBorderColor = DisabledButtonBorder,
+    errorBorderColor = DangerButtonBg,
+    focusedLabelColor = ForestGreenDark,
+    unfocusedLabelColor = SecondaryInk,
+    disabledLabelColor = SecondaryInk,
+    focusedPlaceholderColor = LightPlaceholderInk,
+    unfocusedPlaceholderColor = LightPlaceholderInk,
+    disabledPlaceholderColor = LightPlaceholderInk,
+    focusedLeadingIconColor = ForestGreen,
+    unfocusedLeadingIconColor = ForestGreen,
+    disabledLeadingIconColor = SecondaryInk,
+    focusedTrailingIconColor = ForestGreen,
+    unfocusedTrailingIconColor = SecondaryInk,
+    focusedPrefixColor = ForestGreenDark,
+    unfocusedPrefixColor = PrimaryInk,
+    disabledPrefixColor = SecondaryInk,
+)

@@ -58,6 +58,8 @@ import com.example.ui.theme.CreditGreen
 import com.example.ui.theme.DebitRed
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.FreshGreen
+import com.example.ui.theme.agroDebitInk
+import com.example.ui.theme.agroPrimaryButtonColors
 import com.example.ui.theme.StatusPaidBg
 import com.example.ui.theme.StatusPaidText
 import com.example.ui.theme.StatusPartialBg
@@ -110,7 +112,7 @@ fun AdminPurchasesPane(
                         Text("Total: ${CurrencyFormatter.formatInr(pe.totalAmount)} • Paid: ${CurrencyFormatter.formatInr(pe.amountPaid)} • ${pe.paymentStatus}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (!confirmed) {
-                                Button(onClick = { onConfirmPurchase(pe.id) }, colors = ButtonDefaults.buttonColors(containerColor = FreshGreen), modifier = Modifier.weight(1f)) {
+                                Button(onClick = { onConfirmPurchase(pe.id) }, colors = agroPrimaryButtonColors(), modifier = Modifier.weight(1f)) {
                                     Text("Confirm & Add Stock", maxLines = 1)
                                 }
                             }
@@ -200,7 +202,7 @@ fun AdminPurchasesPane(
                         ) { showNew = false }
                     },
                     enabled = selectedSupplierId.isNotBlank() && selectedProductId.isNotBlank() && invoiceNo.isNotBlank() && batchNo.isNotBlank() && (qty.toDoubleOrNull() ?: 0.0) > 0,
-                    colors = ButtonDefaults.buttonColors(containerColor = FreshGreen),
+                    colors = agroPrimaryButtonColors(),
                 ) { Text("Save & Confirm") }
             },
             dismissButton = {
@@ -282,7 +284,7 @@ fun AdminSuppliersPane(
                         Text("Purchases: ${CurrencyFormatter.formatInr(sup.totalPurchases)} • Paid: ${CurrencyFormatter.formatInr(sup.totalPayments)}", style = MaterialTheme.typography.bodySmall)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = { onOpenLedger(sup.id) }, modifier = Modifier.weight(1f)) { Text("Ledger", maxLines = 1) }
-                            Button(onClick = { payTarget = sup }, colors = ButtonDefaults.buttonColors(containerColor = FreshGreen), modifier = Modifier.weight(1f)) { Text("Pay Supplier", maxLines = 1) }
+                            Button(onClick = { payTarget = sup }, colors = agroPrimaryButtonColors(), modifier = Modifier.weight(1f)) { Text("Pay Supplier", maxLines = 1) }
                         }
                     }
                 }
@@ -344,7 +346,7 @@ fun AdminSuppliersPane(
                         ) { payTarget = null }
                     },
                     enabled = (amount.toDoubleOrNull() ?: 0.0) > 0,
-                    colors = ButtonDefaults.buttonColors(containerColor = FreshGreen),
+                    colors = agroPrimaryButtonColors(),
                 ) { Text("Confirm Payment") }
             },
             dismissButton = { TextButton(onClick = { payTarget = null }) { Text("Cancel") } },
@@ -357,7 +359,7 @@ fun AdminSuppliersPane(
             title = { Text("Ledger: ${resp.supplier.supplierName}") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Payable: ${CurrencyFormatter.formatInr(resp.supplier.outstandingPayable)}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = DebitRed)
+                    Text("Payable: ${CurrencyFormatter.formatInr(resp.supplier.outstandingPayable)}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = agroDebitInk())
                     if (resp.ledger.isEmpty()) {
                         Text("No ledger entries yet.")
                     } else {

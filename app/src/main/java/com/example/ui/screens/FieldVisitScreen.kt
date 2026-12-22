@@ -82,6 +82,7 @@ import com.example.ui.components.StatusBadge
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.ForestGreenDark
 import com.example.ui.theme.FreshGreen
+import com.example.ui.theme.agroPrimaryButtonColors
 import com.example.ui.theme.StatusDueBg
 import com.example.ui.theme.StatusDueText
 import com.example.ui.theme.StatusInfoBg
@@ -174,7 +175,7 @@ fun FieldVisitScreen(
                     Spacer(modifier = Modifier.height(12.dp))
                     Button(
                         onClick = { showForm = true },
-                        colors = ButtonDefaults.buttonColors(containerColor = FreshGreen),
+                        colors = agroPrimaryButtonColors(),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.testTag("open_field_visit_form_button"),
                     ) {
@@ -250,14 +251,14 @@ private fun FarmerVisitCard(visit: FieldVisitRequest, language: AppLanguage) {
                 Text("${s.assignedOfficer}: ${visit.assignedOfficerName}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
             }
             if (!visit.scheduledVisitDate.isNullOrBlank()) {
-                Text("${s.scheduledDate}: ${visit.scheduledVisitDate}", style = MaterialTheme.typography.bodySmall, color = ForestGreen)
+                Text("${s.scheduledDate}: ${visit.scheduledVisitDate}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
             }
             val latestReport = visit.reports.lastOrNull()
             if (latestReport != null) {
                 Spacer(modifier = Modifier.height(10.dp))
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
                 Spacer(modifier = Modifier.height(8.dp))
-                Text(s.officerNotes, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = ForestGreen)
+                Text(s.officerNotes, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                 Text(latestReport.visitNotes, style = MaterialTheme.typography.bodySmall)
                 if (latestReport.recommendedProducts.isNotBlank()) {
                     Spacer(modifier = Modifier.height(4.dp))
@@ -499,7 +500,7 @@ private fun FieldVisitFormScreen(
                 onSubmit(village, district, cropName, fieldLocation, selectedType.apiValue, description, preferredDate)
             },
             enabled = cropName.isNotBlank() && description.isNotBlank() && preferredDate.isNotBlank() && !isLoading,
-            colors = ButtonDefaults.buttonColors(containerColor = FreshGreen),
+            colors = agroPrimaryButtonColors(),
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier
                 .fillMaxWidth()

@@ -69,6 +69,9 @@ import com.example.ui.theme.DebitRed
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.ForestGreenDark
 import com.example.ui.theme.FreshGreen
+import com.example.ui.theme.agroCreditInk
+import com.example.ui.theme.agroDebitInk
+import com.example.ui.theme.agroPrimaryButtonColors
 import com.example.ui.theme.HarvestGold
 import com.example.ui.theme.SoftMintContainer
 import com.example.ui.theme.StatusDueBg
@@ -158,7 +161,23 @@ fun FarmerDashboardScreen(
                                 onClick = onOpenNotifications,
                                 modifier = Modifier.testTag("dashboard_notifications_button"),
                             ) {
-                                Icon(Icons.Rounded.Notifications, contentDescription = "Notifications", tint = Color.White)
+                                androidx.compose.material3.BadgedBox(
+                                    badge = {
+                                        if (uiState.unreadNotificationsCount > 0) {
+                                            androidx.compose.material3.Badge(
+                                                containerColor = Color(0xFFDC2626),
+                                                contentColor = Color.White,
+                                            ) {
+                                                Text(
+                                                    text = if (uiState.unreadNotificationsCount > 99) "99+" else uiState.unreadNotificationsCount.toString(),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                )
+                                            }
+                                        }
+                                    },
+                                ) {
+                                    Icon(Icons.Rounded.Notifications, contentDescription = "Notifications", tint = Color.White)
+                                }
                             }
                             IconButton(
                                 onClick = onRefresh,
@@ -470,7 +489,7 @@ fun FarmerDashboardScreen(
                 }
                 Button(
                     onClick = onRequestFieldVisit,
-                    colors = ButtonDefaults.buttonColors(containerColor = FreshGreen),
+                    colors = agroPrimaryButtonColors(),
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -634,9 +653,9 @@ fun FarmerDashboardScreen(
                                     Text(CurrencyFormatter.formatDateShort(bill.billDate), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                                 Column(horizontalAlignment = Alignment.End) {
-                                    Text(CurrencyFormatter.formatInr(bill.totalAmount), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = ForestGreen)
+                                    Text(CurrencyFormatter.formatInr(bill.totalAmount), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                                     if (bill.balanceDue > 0) {
-                                        Text("Due ${CurrencyFormatter.formatInr(bill.balanceDue)}", style = MaterialTheme.typography.bodySmall, color = DebitRed)
+                                        Text("Due ${CurrencyFormatter.formatInr(bill.balanceDue)}", style = MaterialTheme.typography.bodySmall, color = agroDebitInk())
                                     }
                                 }
                             }
@@ -676,7 +695,7 @@ fun FarmerDashboardScreen(
                                     Text(pay.receiptNumber.ifBlank { "Receipt" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                                     Text("${CurrencyFormatter.formatDateShort(pay.paymentDate)} • ${pay.paymentMode.uppercase()}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                Text(CurrencyFormatter.formatInr(pay.amountPaid), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = CreditGreen)
+                                Text(CurrencyFormatter.formatInr(pay.amountPaid), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = agroCreditInk())
                             }
                         }
                     }

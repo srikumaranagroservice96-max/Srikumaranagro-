@@ -413,7 +413,7 @@ fun LandingScreen(
                     lineHeight = 38.sp,
                     letterSpacing = 2.8.sp,
                     fontWeight = FontWeight.ExtraBold,
-                    color = MetallicSilver,
+                    color = Color.White,
                     textAlign = TextAlign.Center,
                 )
 
@@ -435,8 +435,8 @@ fun LandingScreen(
             // Holographic Liquid-Glass Action Dock
             Surface(
                 shape = RoundedCornerShape(28.dp),
-                color = Color.White.copy(alpha = 0.06f),
-                border = BorderStroke(1.dp, LuminousEmerald.copy(alpha = 0.30f)),
+                color = Color(0xFF061B0E).copy(alpha = 0.72f),
+                border = BorderStroke(1.dp, LuminousEmerald.copy(alpha = 0.45f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 460.dp)
@@ -470,9 +470,9 @@ fun LandingScreen(
 
             Text(
                 text = "Secured by Supabase PostgreSQL",
-                fontSize = 11.sp,
-                letterSpacing = 1.2.sp,
-                color = Color.White.copy(alpha = 0.58f),
+                fontSize = 12.sp,
+                letterSpacing = 0.8.sp,
+                color = Color.White.copy(alpha = 0.88f),
                 textAlign = TextAlign.Center,
             )
             Spacer(modifier = Modifier.height(8.dp))
@@ -517,13 +517,12 @@ private fun LiquidGlassButton(
             .clip(shape)
             .background(
                 if (primary) {
-                    Brush.horizontalGradient(listOf(ForestGreen, EmeraldAccent, EmeraldBright))
+                    Brush.horizontalGradient(listOf(ForestGreenDark, ForestGreen, com.example.ui.theme.DeepEmeraldEnd))
                 } else {
                     Brush.horizontalGradient(
                         listOf(
-                            Color.White.copy(alpha = 0.12f),
-                            EmeraldBright.copy(alpha = 0.14f),
-                            Color.White.copy(alpha = 0.08f),
+                            ForestGreenDark.copy(alpha = 0.92f),
+                            Color(0xFF103F23).copy(alpha = 0.94f),
                         ),
                     )
                 },
@@ -538,12 +537,12 @@ private fun LiquidGlassButton(
             shape = shape,
             color = Color.Transparent,
             border = BorderStroke(
-                width = 1.2.dp,
+                width = 1.4.dp,
                 brush = Brush.horizontalGradient(
                     listOf(
-                        LuminousEmerald.copy(alpha = if (primary) 0.78f else 0.42f),
-                        Color.White.copy(alpha = if (primary) 0.46f else 0.26f),
-                        LuminousEmerald.copy(alpha = if (primary) 0.72f else 0.38f),
+                        LuminousEmerald.copy(alpha = if (primary) 0.88f else 0.72f),
+                        Color.White.copy(alpha = if (primary) 0.55f else 0.42f),
+                        LuminousEmerald.copy(alpha = if (primary) 0.85f else 0.68f),
                     ),
                 ),
             ),
@@ -566,7 +565,7 @@ private fun LiquidGlassButton(
                     fontSize = 14.sp,
                     letterSpacing = 1.8.sp,
                     fontWeight = FontWeight.Bold,
-                    color = if (primary) Color.White else MetallicSilver,
+                    color = Color.White,
                     maxLines = 1,
                 )
             }

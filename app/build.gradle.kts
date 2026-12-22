@@ -84,8 +84,9 @@ googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.W
 // This makes it easy to add them back in the future if needed.
 dependencies {
   implementation(platform(libs.androidx.compose.bom))
-  // Firebase intentionally disabled — this app uses Supabase PostgreSQL + custom backend APIs.
-  // implementation(platform(libs.firebase.bom))
+  // Supabase PostgreSQL is the sole database. FCM Messaging is used ONLY as Android OS push transport.
+  implementation(platform(libs.firebase.bom))
+  implementation(libs.firebase.messaging)
   // implementation(libs.accompanist.permissions)
   implementation(libs.androidx.activity.compose)
   // implementation(libs.androidx.camera.camera2)

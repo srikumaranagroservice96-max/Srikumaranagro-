@@ -262,6 +262,225 @@ object PdfExporter {
         return file
     }
 
+    fun exportAndSharePassbookPdf(
+        context: Context,
+        passbook: com.example.data.model.FarmerPassbookResponse,
+        statementLabel: String = "Complete Account History",
+    ): Result<File> = runCatching {
+        val file = generatePassbookPdfFile(context, passbook, statementLabel)
+        sharePdf(context, file, "Share Digital Passbook (${passbook.farmerCode})")
+        file
+    }
+
+    fun printPassbookPdf(
+        context: Context,
+        passbook: com.example.data.model.FarmerPassbookResponse,
+        statementLabel: String = "Complete Account History",
+    ): Result<Unit> = runCatching {
+        val file = generatePassbookPdfFile(context, passbook, statementLabel)
+        printPdfFile(context, file, "SKAS Passbook ${passbook.farmerCode}")
+    }
+
+    fun exportAndSharePassbookCsv(
+        context: Context,
+        passbook: com.example.data.model.FarmerPassbookResponse,
+    ): Result<File> = runCatching {
+        val dir = File(context.cacheDir, "pdfs").apply { mkdirs() }
+        val safeCode = passbook.farmerCode.ifBlank { "Account" }.replace(Regex("[^A-Za-z0-9_-]"), "_")
+        val file = File(dir, "SKAS_Passbook_${safeCode}.csv")
+        val sb = StringBuilder()
+        fun esc(s: String): String = if (s.any { it == ',' || it == '"' || it == '\n' }) "\"${s.replace("\"", "\"\"")}\"" else s
+        sb.appendLine("SRI KUMARAN AGRO SERVICE,Farmer Digital Passbook Statement")
+        sb.appendLine("Farmer,${esc(passbook.fullName)},Account ID,${esc(passbook.farmerCode)}")
+        sb.appendLine("Mobile,${esc(passbook.mobileNumber)},Location,${esc("${passbook.village}, ${passbook.district}")}")
+        sb.appendLine("Opening Balance,${"%.2f".format(passbook.openingBalance)},Closing Balance,${"%.2f".format(passbook.closingBalance)}")
+        sb.appendLine("Total Purchases,${"%.2f".format(passbook.totalPurchases)},Total Payments,${"%.2f".format(passbook.totalPayments)}")
+        sb.appendLine()
+        sb.appendLine("Date,Bill / Receipt No,Type,Description,Credit (INR),Debit (INR),Balance (INR),Status")
+        for (t in passbook.transactions) {
+            sb.appendLine(
+                listOf(
+                    t.txnDate.take(10),
+                    t.referenceNumber,
+                    t.txnType,
+                    t.description,
+                    if (t.creditAmount > 0) "%.2f".format(t.creditAmount) else "",
+                    if (t.debitAmount > 0) "%.2f".format(t.debitAmount) else "",
+                    "%.2f".format(t.runningBalance),
+                    t.status,
+                ).joinToString(",") { esc(it) },
+            )
+        }
+        file.writeText(sb.toString())
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/csv"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, "Export Passbook CSV (${passbook.farmerCode})"))
+        file
+    }
+
+    private fun generatePassbookPdfFile(
+        context: Context,
+        passbook: com.example.data.model.FarmerPassbookResponse,
+        statementLabel: String,
+    ): File {
+        val doc = PdfDocument()
+        val headerPaint = Paint().apply { color = Color.parseColor("#14532D") }
+        val titlePaint = Paint().apply {
+            color = Color.WHITE
+            textSize = 18f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val subPaint = Paint().apply {
+            color = Color.parseColor("#DCFCE7")
+            textSize = 10f
+        }
+        val textPaint = Paint().apply {
+            color = Color.parseColor("#0F2116")
+            textSize = 9.5f
+        }
+        val boldPaint = Paint(textPaint).apply {
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val mutedPaint = Paint().apply {
+            color = Color.parseColor("#4A6152")
+            textSize = 8.5f
+        }
+        val linePaint = Paint().apply {
+            color = Color.parseColor("#CBD5E1")
+            strokeWidth = 1f
+        }
+        val generatedOn = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+
+        var pageNum = 1
+        var page = doc.startPage(PdfDocument.PageInfo.Builder(595, 842, pageNum).create())
+        var canvas = page.canvas
+
+        fun drawHeader(isFirst: Boolean) {
+            canvas.drawRect(0f, 0f, 595f, 84f, headerPaint)
+            canvas.drawText(passbook.businessName.ifBlank { "SRI KUMARAN AGRO SERVICE" }, 28f, 34f, titlePaint)
+            val contactLine = listOf(passbook.businessPhone, passbook.businessAddress).filter { it.isNotBlank() }.joinToString("  •  ")
+            canvas.drawText(
+                "$statementLabel  •  Generated: $generatedOn${if (!isFirst) "  (Page $pageNum)" else ""}",
+                28f,
+                54f,
+                subPaint,
+            )
+            if (contactLine.isNotBlank()) {
+                canvas.drawText(contactLine.take(90), 28f, 70f, subPaint)
+            }
+        }
+
+        fun drawTableHeader(yStart: Float): Float {
+            var y = yStart
+            canvas.drawLine(28f, y, 567f, y, linePaint)
+            y += 14f
+            if (passbook.statementMode == "outstanding_bills") {
+                canvas.drawText("Bill No", 28f, y, boldPaint)
+                canvas.drawText("Bill Date", 145f, y, boldPaint)
+                canvas.drawText("Due Date", 230f, y, boldPaint)
+                canvas.drawText("Total", 335f, y, boldPaint)
+                canvas.drawText("Paid", 415f, y, boldPaint)
+                canvas.drawText("Balance", 495f, y, boldPaint)
+            } else {
+                canvas.drawText("Date", 28f, y, boldPaint)
+                canvas.drawText("Bill/Receipt", 92f, y, boldPaint)
+                canvas.drawText("Description", 174f, y, boldPaint)
+                canvas.drawText("Credit", 360f, y, boldPaint)
+                canvas.drawText("Debit", 425f, y, boldPaint)
+                canvas.drawText("Balance", 492f, y, boldPaint)
+            }
+            y += 6f
+            canvas.drawLine(28f, y, 567f, y, linePaint)
+            return y + 14f
+        }
+
+        drawHeader(isFirst = true)
+        var y = 106f
+        canvas.drawText("Farmer: ${passbook.fullName} (${passbook.farmerCode})", 28f, y, boldPaint)
+        canvas.drawText("Mobile: ${passbook.mobileNumber.ifBlank { "—" }}", 370f, y, textPaint)
+        y += 15f
+        val loc = listOf(passbook.village, passbook.district).filter { it.isNotBlank() }.joinToString(", ")
+        canvas.drawText("Village/District: ${loc.ifBlank { "—" }}", 28f, y, mutedPaint)
+        canvas.drawText("Last Txn: ${passbook.lastTransactionDate?.take(10) ?: "—"}", 370f, y, mutedPaint)
+        y += 18f
+        canvas.drawText("Opening: ${CurrencyFormatter.formatInr(passbook.openingBalance)}", 28f, y, textPaint)
+        canvas.drawText("Purchases: ${CurrencyFormatter.formatInr(passbook.totalPurchases)}", 175f, y, textPaint)
+        canvas.drawText("Payments: ${CurrencyFormatter.formatInr(passbook.totalPayments)}", 325f, y, textPaint)
+        canvas.drawText("Closing: ${CurrencyFormatter.formatInr(passbook.closingBalance)}", 460f, y, boldPaint)
+        y += 14f
+        canvas.drawText(
+            "Credit Adj: ${CurrencyFormatter.formatInr(passbook.creditAdjustments)}   •   Debit Adj: ${CurrencyFormatter.formatInr(passbook.debitAdjustments)}",
+            28f,
+            y,
+            mutedPaint,
+        )
+        y += 12f
+        y = drawTableHeader(y)
+
+        fun ensureSpace() {
+            if (y > 785f) {
+                doc.finishPage(page)
+                pageNum += 1
+                page = doc.startPage(PdfDocument.PageInfo.Builder(595, 842, pageNum).create())
+                canvas = page.canvas
+                drawHeader(isFirst = false)
+                y = drawTableHeader(100f)
+            }
+        }
+
+        if (passbook.statementMode == "outstanding_bills") {
+            if (passbook.outstandingBills.isEmpty()) {
+                canvas.drawText("No outstanding bills. Account is clear.", 28f, y, mutedPaint)
+                y += 16f
+            } else {
+                for (b in passbook.outstandingBills) {
+                    ensureSpace()
+                    canvas.drawText(b.billNumber.take(18), 28f, y, textPaint)
+                    canvas.drawText(b.billDate.take(10), 145f, y, textPaint)
+                    canvas.drawText(b.dueDate?.take(10) ?: "—", 230f, y, mutedPaint)
+                    canvas.drawText(CurrencyFormatter.formatInr(b.totalAmount), 332f, y, textPaint)
+                    canvas.drawText(CurrencyFormatter.formatInr(b.amountPaid), 412f, y, textPaint)
+                    canvas.drawText(CurrencyFormatter.formatInr(b.balanceDue), 492f, y, boldPaint)
+                    y += 16f
+                }
+            }
+        } else {
+            if (passbook.transactions.isEmpty()) {
+                canvas.drawText("No transactions recorded for this period.", 28f, y, mutedPaint)
+                y += 16f
+            } else {
+                for (t in passbook.transactions) {
+                    ensureSpace()
+                    canvas.drawText(t.txnDate.take(10), 28f, y, textPaint)
+                    canvas.drawText(t.referenceNumber.take(13), 92f, y, textPaint)
+                    canvas.drawText(t.description.ifBlank { t.txnType }.take(30), 174f, y, textPaint)
+                    canvas.drawText(if (t.creditAmount > 0) CurrencyFormatter.formatInr(t.creditAmount) else "—", 358f, y, textPaint)
+                    canvas.drawText(if (t.debitAmount > 0) CurrencyFormatter.formatInr(t.debitAmount) else "—", 422f, y, textPaint)
+                    canvas.drawText(CurrencyFormatter.formatInr(t.runningBalance), 490f, y, boldPaint)
+                    y += 16f
+                }
+            }
+        }
+
+        ensureSpace()
+        y += 6f
+        canvas.drawLine(28f, y, 567f, y, linePaint)
+        y += 16f
+        canvas.drawText("Note: Purchase (Debit) increases balance owed. Payment (Credit) decreases balance owed.", 28f, y, mutedPaint)
+        y += 12f
+        canvas.drawText("Authorized adjustments & reversals are strictly audited. Generated directly from live account records.", 28f, y, mutedPaint)
+
+        doc.finishPage(page)
+        val safeCode = passbook.farmerCode.ifBlank { "Account" }.replace(Regex("[^A-Za-z0-9_-]"), "_")
+        val file = savePdf(context, doc, "SKAS_Passbook_${safeCode}_${passbook.statementMode}.pdf")
+        doc.close()
+        return file
+    }
+
     private fun savePdf(context: Context, document: PdfDocument, fileName: String): File {
         val dir = File(context.cacheDir, "pdfs").apply { mkdirs() }
         val file = File(dir, fileName)

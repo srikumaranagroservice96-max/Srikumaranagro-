@@ -294,7 +294,17 @@ data class AppNotification(
     val title: String = "",
     val message: String = "",
     val category: String = "general",
+    @Json(name = "event_type") val eventType: String = "general",
+    @Json(name = "target_type") val targetType: String? = null,
+    @Json(name = "target_id") val targetId: String? = null,
+    @Json(name = "action_label") val actionLabel: String? = null,
+    @Json(name = "image_url") val imageUrl: String? = null,
+    @Json(name = "attachment_url") val attachmentUrl: String? = null,
+    val priority: String = "normal",
+    val language: String = "en",
+    @Json(name = "sender_name") val senderName: String = "Sri Kumaran Agro Service",
     @Json(name = "is_read") val isRead: Boolean = false,
+    @Json(name = "read_at") val readAt: String? = null,
     @Json(name = "created_at") val createdAt: String = "",
 )
 
@@ -354,6 +364,7 @@ data class SimpleMessageResponse(
 data class FarmerDashboardResponse(
     val farmer: Farmer = Farmer(),
     @Json(name = "latest_bill") val latestBill: Bill? = null,
+    @Json(name = "account_summary") val accountSummary: FarmerAccountSummary? = null,
 )
 
 @JsonClass(generateAdapter = true)
@@ -470,11 +481,18 @@ data class WhatsAppMessageLog(
     @Json(name = "farmer_name") val farmerName: String = "",
     @Json(name = "farmer_code") val farmerCode: String = "",
     @Json(name = "bill_id") val billId: String? = null,
+    @Json(name = "payment_id") val paymentId: String? = null,
     @Json(name = "message_type") val messageType: String = "bill",
+    @Json(name = "template_name") val templateName: String = "",
     @Json(name = "recipient_mobile") val recipientMobile: String = "",
     @Json(name = "message_body") val messageBody: String = "",
     @Json(name = "pdf_attached") val pdfAttached: Boolean = false,
+    @Json(name = "pdf_filename") val pdfFilename: String? = null,
+    @Json(name = "provider_message_id") val providerMessageId: String? = null,
+    @Json(name = "statement_type") val statementType: String? = null,
+    @Json(name = "delivery_stage") val deliveryStage: String? = null,
     val status: String = "queued",
+    @Json(name = "error_code") val errorCode: String? = null,
     @Json(name = "error_message") val errorMessage: String? = null,
     @Json(name = "retry_count") val retryCount: Int = 0,
     @Json(name = "sent_at") val sentAt: String = "",
@@ -510,6 +528,9 @@ data class SendWhatsAppBillRequest(
 data class SendWhatsAppStatementRequest(
     @Json(name = "farmer_id") val farmerId: String,
     @Json(name = "period_label") val periodLabel: String = "All Transactions",
+    @Json(name = "statement_type") val statementType: String = "monthly",
+    @Json(name = "from_date") val fromDate: String? = null,
+    @Json(name = "to_date") val toDate: String? = null,
 )
 
 @JsonClass(generateAdapter = true)

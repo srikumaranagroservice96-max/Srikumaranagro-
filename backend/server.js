@@ -233,7 +233,15 @@ async function requireAuth(req, res, next) {
   }
 }
 
-app.get('/api/health', async (_req, res) => {
+app.get('/', (_req, res) => {
+  res.status(200).json({
+    success: true,
+    message: 'Sri Kumaran Agro Service API is running',
+    status: 'online',
+  });
+});
+
+async function buildHealthPayload() {
   let dbReachable = false;
   let staffTableReady = false;
   let farmersTableReady = false;
@@ -253,10 +261,12 @@ app.get('/api/health', async (_req, res) => {
     }
   }
   const ok = Boolean(supabase && jwtSecret && dbReachable && staffTableReady && farmersTableReady);
-  res.status(200).json({
+  return {
     ok,
+    status: ok ? 'online' : 'degraded',
     service: 'sri-kumaran-agro-service-api',
     env: process.env.NODE_ENV || 'development',
+    uptime_seconds: Math.round(process.uptime()),
     database_configured: Boolean(supabase),
     database_reachable: dbReachable,
     schema_ready: staffTableReady && farmersTableReady,
@@ -267,7 +277,15 @@ app.get('/api/health', async (_req, res) => {
     minimoth_configured: isMiniMothConfigured(),
     cors_origins_configured: allowedOrigins.length > 0,
     timestamp: new Date().toISOString(),
-  });
+  };
+}
+
+app.get('/health', async (_req, res) => {
+  res.status(200).json(await buildHealthPayload());
+});
+
+app.get('/api/health', async (_req, res) => {
+  res.status(200).json(await buildHealthPayload());
 });
 
 app.get('/api/auth/me', requireAuth, async (req, res) => {

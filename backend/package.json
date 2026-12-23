@@ -9,7 +9,7 @@
     "test": "node --test minimothOtp.test.js pushService.test.js creditReminderEngine.test.js whatsappService.test.js passbookService.test.js"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.0.0"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.49.1",

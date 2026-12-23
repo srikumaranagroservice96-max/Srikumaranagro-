@@ -62,15 +62,17 @@ class AgroRepository {
             }
             val fallback = when (http.code()) {
                 401 -> "Your session expired. Please sign in again."
-                403 -> "Access denied or mobile number is not registered."
+                403 -> "Access denied or account is inactive."
                 429 -> "Too many attempts. Please wait and try again."
-                502, 503, 504 -> "OTP service is temporarily unavailable. Please try again shortly."
+                502, 503, 504 -> "Backend server is temporarily unavailable or restarting. Please try again shortly."
                 else -> "Request failed (${http.code()}). Please try again."
             }
             if (http.code() == 401 && !accessToken.isNullOrBlank()) {
                 onSessionExpired?.invoke()
             }
             Result.failure(IllegalStateException(parsed ?: fallback))
+        } catch (_: java.net.SocketTimeoutException) {
+            Result.failure(IllegalStateException("Server response timed out. Please retry in a few seconds."))
         } catch (_: java.io.IOException) {
             Result.failure(IllegalStateException("Network failure. Please check your internet connection and retry."))
         } catch (err: Throwable) {

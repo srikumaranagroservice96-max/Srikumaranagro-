@@ -73,10 +73,31 @@ app.use(express.json({
 }));
 
 // Minimal production security headers (no extra dependency needed)
-app.use((_req, res, next) => {
+app.use((req, res, next) => {
+  const incomingId = String(req.headers['x-request-id'] || '').trim();
+  req.id = /^[a-zA-Z0-9._-]{8,64}$/.test(incomingId) ? incomingId : crypto.randomUUID();
+  res.setHeader('X-Request-Id', req.id);
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('X-Frame-Options', 'DENY');
+
+  const startedAt = Date.now();
+  res.on('finish', () => {
+    const path = String(req.originalUrl || req.url || '').split('?')[0];
+    if (path === '/health' && res.statusCode < 400) return;
+    const ms = Date.now() - startedAt;
+    console.log(
+      JSON.stringify({
+        ts: new Date().toISOString(),
+        level: res.statusCode >= 500 ? 'error' : res.statusCode >= 400 ? 'warn' : 'info',
+        request_id: req.id,
+        method: req.method,
+        path,
+        status: res.statusCode,
+        latency_ms: ms,
+      }),
+    );
+  });
   next();
 });
 
@@ -108,27 +129,78 @@ app.use(
   }),
 );
 
-const supabaseUrl = process.env.SUPABASE_URL;
-const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-const jwtSecret = process.env.JWT_SECRET;
+const supabaseUrl = String(process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+const supabaseAnonKey = String(process.env.SUPABASE_ANON_KEY || '').trim();
+const supabaseServiceKey = String(process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+const jwtSecret = String(process.env.JWT_SECRET || '').trim();
+const supabaseTimeoutMs = Math.min(Math.max(Number(process.env.SUPABASE_TIMEOUT_MS || 10000), 2000), 25000);
 
-if (!supabaseUrl || !supabaseServiceKey || !jwtSecret) {
-  console.warn('Configure SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, and JWT_SECRET on the server.');
+function isValidHttpsUrl(raw) {
+  if (!raw) return false;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'https:' && Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
 }
 
-const supabase = supabaseUrl && supabaseServiceKey
-  ? createClient(supabaseUrl, supabaseServiceKey)
+const supabaseUrlValid = isValidHttpsUrl(supabaseUrl);
+
+function timedSupabaseFetch(input, init = {}) {
+  const timeoutSignal = AbortSignal.timeout(supabaseTimeoutMs);
+  const signal = init?.signal
+    ? AbortSignal.any([init.signal, timeoutSignal])
+    : timeoutSignal;
+  return fetch(input, { ...init, signal });
+}
+
+if (!supabaseUrl || !supabaseServiceKey || !jwtSecret) {
+  console.warn('[SKAS] Missing required env vars: configure SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, and JWT_SECRET on Render.');
+}
+if (supabaseUrl && !supabaseUrlValid) {
+  console.error('[SKAS] Invalid SUPABASE_URL: must be a valid https:// project URL.');
+}
+if (!supabaseAnonKey) {
+  console.warn('[SKAS] SUPABASE_ANON_KEY is not set; user-scoped anon client calls are disabled.');
+}
+
+const supabase = supabaseUrlValid && supabaseServiceKey
+  ? createClient(supabaseUrl, supabaseServiceKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+      global: { fetch: timedSupabaseFetch },
+    })
   : null;
+
+function createUserScopedSupabaseClient(accessToken) {
+  if (!supabaseUrlValid || !supabaseAnonKey) return null;
+  return createClient(supabaseUrl, supabaseAnonKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: {
+      fetch: timedSupabaseFetch,
+      headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
+    },
+  });
+}
 
 function hashOtp(otp, salt) {
   return crypto.scryptSync(otp, salt, 32).toString('hex');
 }
 
+function safeTimingEqualHex(aHex, bHex) {
+  if (typeof aHex !== 'string' || typeof bHex !== 'string') return false;
+  if (!/^[0-9a-f]+$/i.test(aHex) || !/^[0-9a-f]+$/i.test(bHex) || aHex.length !== bHex.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(Buffer.from(aHex, 'hex'), Buffer.from(bHex, 'hex'));
+}
+
 function verifyPassword(password, storedHash) {
+  if (typeof storedHash !== 'string') return false;
   const [salt, key] = storedHash.split(':');
   if (!salt || !key) return false;
-  const derived = crypto.scryptSync(password, salt, 64);
-  return crypto.timingSafeEqual(Buffer.from(key, 'hex'), derived);
+  const derivedHex = crypto.scryptSync(password, salt, 64).toString('hex');
+  return safeTimingEqualHex(key, derivedHex);
 }
 
 function hashPassword(password) {
@@ -241,37 +313,138 @@ app.get('/', (_req, res) => {
   });
 });
 
-async function buildHealthPayload() {
-  let dbReachable = false;
-  let staffTableReady = false;
-  let farmersTableReady = false;
-  if (supabase) {
-    try {
-      const [staffRes, farmerRes] = await Promise.all([
-        supabase.from('staff_users').select('id').limit(1),
-        supabase.from('farmers').select('id').limit(1),
-      ]);
-      const isMissingTable = (err) => err && (err.code === '42P01' || err.code === 'PGRST205');
-      const isConnErr = (err) => err && ['ECONNREFUSED', 'ENOTFOUND', 'FETCH_ERROR'].includes(err.code);
-      staffTableReady = !staffRes.error;
-      farmersTableReady = !farmerRes.error;
-      dbReachable = !isConnErr(staffRes.error) && !isConnErr(farmerRes.error) && (!staffRes.error || isMissingTable(staffRes.error) || !farmerRes.error);
-    } catch {
-      dbReachable = false;
-    }
+function sanitizeDbError(err) {
+  if (!err) return null;
+  return String(err.message || err.code || 'Database request failed.')
+    .replace(/eyJ[a-zA-Z0-9._-]+/g, '[redacted]')
+    .replace(/Bearer\s+[a-zA-Z0-9._-]+/gi, 'Bearer [redacted]')
+    .slice(0, 200);
+}
+
+async function probeSupabaseConnection() {
+  const startedAt = Date.now();
+  if (!supabaseUrl) {
+    return {
+      connected: false,
+      status: 'unconfigured',
+      error_code: 'MISSING_SUPABASE_URL',
+      error: 'SUPABASE_URL is not configured on the backend server.',
+      staff_users_ready: false,
+      farmers_ready: false,
+      schema_ready: false,
+      anon_key_configured: Boolean(supabaseAnonKey),
+      service_role_configured: Boolean(supabaseServiceKey),
+      latency_ms: Date.now() - startedAt,
+    };
   }
-  const ok = Boolean(supabase && jwtSecret && dbReachable && staffTableReady && farmersTableReady);
+  if (!supabaseUrlValid) {
+    return {
+      connected: false,
+      status: 'unconfigured',
+      error_code: 'INVALID_SUPABASE_URL',
+      error: 'SUPABASE_URL must be a valid https:// Supabase project URL.',
+      staff_users_ready: false,
+      farmers_ready: false,
+      schema_ready: false,
+      anon_key_configured: Boolean(supabaseAnonKey),
+      service_role_configured: Boolean(supabaseServiceKey),
+      latency_ms: Date.now() - startedAt,
+    };
+  }
+  if (!supabase) {
+    return {
+      connected: false,
+      status: 'unconfigured',
+      error_code: 'MISSING_SERVICE_ROLE_KEY',
+      error: 'SUPABASE_SERVICE_ROLE_KEY is not configured on the backend server.',
+      staff_users_ready: false,
+      farmers_ready: false,
+      schema_ready: false,
+      anon_key_configured: Boolean(supabaseAnonKey),
+      service_role_configured: false,
+      latency_ms: Date.now() - startedAt,
+    };
+  }
+
+  try {
+    const [staffRes, farmerRes] = await Promise.all([
+      supabase.from('staff_users').select('id').limit(1),
+      supabase.from('farmers').select('id').limit(1),
+    ]);
+    const isMissingTable = (err) => err && (err.code === '42P01' || err.code === 'PGRST205');
+    const staffTableReady = !staffRes.error;
+    const farmersTableReady = !farmerRes.error;
+    const dbReachable =
+      (!staffRes.error || isMissingTable(staffRes.error)) &&
+      (!farmerRes.error || isMissingTable(farmerRes.error));
+    const schemaReady = staffTableReady && farmersTableReady;
+    const firstErr = staffRes.error || farmerRes.error || null;
+
+    if (!dbReachable) {
+      return {
+        connected: false,
+        status: 'disconnected',
+        error_code: String(firstErr?.code || 'SUPABASE_REQUEST_FAILED'),
+        error: sanitizeDbError(firstErr) || 'Supabase rejected or failed the health query.',
+        staff_users_ready: staffTableReady,
+        farmers_ready: farmersTableReady,
+        schema_ready: false,
+        anon_key_configured: Boolean(supabaseAnonKey),
+        service_role_configured: true,
+        latency_ms: Date.now() - startedAt,
+      };
+    }
+
+    return {
+      connected: true,
+      status: schemaReady ? 'connected' : 'schema_incomplete',
+      error_code: schemaReady ? null : String(firstErr?.code || 'SCHEMA_INCOMPLETE'),
+      error: schemaReady ? null : sanitizeDbError(firstErr),
+      staff_users_ready: staffTableReady,
+      farmers_ready: farmersTableReady,
+      schema_ready: schemaReady,
+      anon_key_configured: Boolean(supabaseAnonKey),
+      service_role_configured: true,
+      latency_ms: Date.now() - startedAt,
+    };
+  } catch (err) {
+    const isTimeout = err?.name === 'TimeoutError' || err?.name === 'AbortError';
+    return {
+      connected: false,
+      status: 'disconnected',
+      error_code: isTimeout ? 'SUPABASE_TIMEOUT' : 'SUPABASE_NETWORK_ERROR',
+      error: isTimeout
+        ? `Supabase health query timed out after ${supabaseTimeoutMs}ms.`
+        : sanitizeDbError(err) || 'Unable to reach Supabase.',
+      staff_users_ready: false,
+      farmers_ready: false,
+      schema_ready: false,
+      anon_key_configured: Boolean(supabaseAnonKey),
+      service_role_configured: true,
+      latency_ms: Date.now() - startedAt,
+    };
+  }
+}
+
+async function buildHealthPayload() {
+  const db = await probeSupabaseConnection();
+  const ok = Boolean(supabase && jwtSecret && db.connected && db.schema_ready);
   return {
     ok,
     status: ok ? 'online' : 'degraded',
     service: 'sri-kumaran-agro-service-api',
     env: process.env.NODE_ENV || 'development',
+    node_version: process.version,
     uptime_seconds: Math.round(process.uptime()),
     database_configured: Boolean(supabase),
-    database_reachable: dbReachable,
-    schema_ready: staffTableReady && farmersTableReady,
-    staff_users_ready: staffTableReady,
-    farmers_ready: farmersTableReady,
+    database_reachable: db.connected,
+    schema_ready: db.schema_ready,
+    staff_users_ready: db.staff_users_ready,
+    farmers_ready: db.farmers_ready,
+    anon_key_configured: db.anon_key_configured,
+    supabase_error_code: db.error_code,
+    supabase_error: db.error,
+    latency_ms: db.latency_ms,
     jwt_configured: Boolean(jwtSecret),
     sms_provider: String(process.env.SMS_PROVIDER || 'minimoth').trim().toLowerCase(),
     minimoth_configured: isMiniMothConfigured(),
@@ -280,12 +453,38 @@ async function buildHealthPayload() {
   };
 }
 
-app.get('/health', async (_req, res) => {
-  res.status(200).json(await buildHealthPayload());
+// Lightweight liveness endpoint for Render healthCheckPath (never blocks on Supabase I/O)
+app.get('/health', (_req, res) => {
+  res.status(200).json({
+    ok: true,
+    status: 'online',
+    service: 'sri-kumaran-agro-service-api',
+    env: process.env.NODE_ENV || 'development',
+    node_version: process.version,
+    uptime_seconds: Math.round(process.uptime()),
+    supabase_configured: Boolean(supabase),
+    anon_key_configured: Boolean(supabaseAnonKey),
+    jwt_configured: Boolean(jwtSecret),
+    minimoth_configured: isMiniMothConfigured(),
+    timestamp: new Date().toISOString(),
+  });
+});
+
+// Dedicated live Supabase connectivity probe (returns 503 if unconfigured/unreachable/incomplete)
+app.get('/health/supabase', async (_req, res) => {
+  const probe = await probeSupabaseConnection();
+  const httpStatus = probe.connected && probe.schema_ready ? 200 : 503;
+  res.status(httpStatus).json({
+    ok: probe.connected && probe.schema_ready,
+    ...probe,
+    timeout_ms: supabaseTimeoutMs,
+    timestamp: new Date().toISOString(),
+  });
 });
 
 app.get('/api/health', async (_req, res) => {
-  res.status(200).json(await buildHealthPayload());
+  const payload = await buildHealthPayload();
+  res.status(payload.ok ? 200 : 503).json(payload);
 });
 
 app.get('/api/auth/me', requireAuth, async (req, res) => {
@@ -381,6 +580,11 @@ async function sendSmsOtp(mobileNumber, otpCode) {
 const otpStatusBuckets = new Map();
 function checkOtpStatusRateLimit(ip) {
   const now = Date.now();
+  if (otpStatusBuckets.size > 1000) {
+    for (const [k, v] of otpStatusBuckets) {
+      if (!v.some((ts) => now - ts < 60_000)) otpStatusBuckets.delete(k);
+    }
+  }
   const list = (otpStatusBuckets.get(ip) || []).filter((ts) => now - ts < 60_000);
   if (list.length >= 20) return false;
   list.push(now);
@@ -598,10 +802,7 @@ app.post('/api/auth/farmer/verify-otp', async (req, res) => {
       }
     } else {
       const candidateHash = hashOtp(otp, challenge.salt);
-      const matches = crypto.timingSafeEqual(
-        Buffer.from(candidateHash, 'hex'),
-        Buffer.from(challenge.otp_hash, 'hex'),
-      );
+      const matches = safeTimingEqualHex(candidateHash, challenge.otp_hash);
       if (!matches) {
         const nextAttempts = challenge.attempts + 1;
         await supabase
@@ -792,9 +993,15 @@ const ADMIN_LOCKOUT_MS = Math.max(5, Number(process.env.ADMIN_LOCKOUT_MINUTES ||
 
 function checkAdminIpRateLimit(ip) {
   const now = Date.now();
+  if (adminIpBuckets.size > 1000) {
+    for (const [k, v] of adminIpBuckets) {
+      if (!v.some((ts) => now - ts < ADMIN_LOCKOUT_MS)) adminIpBuckets.delete(k);
+    }
+  }
   const bucket = adminIpBuckets.get(ip) || [];
   const fresh = bucket.filter((ts) => now - ts < ADMIN_LOCKOUT_MS);
-  adminIpBuckets.set(ip, fresh);
+  if (fresh.length === 0) adminIpBuckets.delete(ip);
+  else adminIpBuckets.set(ip, fresh);
   return fresh.length < ADMIN_MAX_ATTEMPTS * 2;
 }
 
@@ -1002,6 +1209,11 @@ app.post('/api/auth/staff/request-password-reset', async (req, res) => {
 
 app.post('/api/auth/staff/confirm-password-reset', async (req, res) => {
   if (!supabase) return res.status(503).json({ error: 'Server not configured' });
+  const ip = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown').split(',')[0].trim();
+  if (!checkAdminIpRateLimit(ip)) {
+    return res.status(429).json({ error: 'Too many requests. Please wait before trying again.' });
+  }
+  recordAdminIpAttempt(ip);
   const email = String(req.body?.email || '').trim().toLowerCase();
   const resetToken = String(req.body?.reset_token || '').trim();
   const newPassword = String(req.body?.new_password || '');
@@ -1032,10 +1244,7 @@ app.post('/api/auth/staff/confirm-password-reset', async (req, res) => {
   }
 
   const candidateHash = hashOtp(resetToken, resetRow.salt);
-  const matches = crypto.timingSafeEqual(
-    Buffer.from(candidateHash, 'hex'),
-    Buffer.from(resetRow.token_hash, 'hex'),
-  );
+  const matches = safeTimingEqualHex(candidateHash, resetRow.token_hash);
   if (!matches) return res.status(400).json({ error: 'Invalid or expired reset token.' });
 
   const nowIso = new Date().toISOString();
@@ -1547,17 +1756,35 @@ app.post('/api/admin/staff', requireAuth, requireRoles('master_admin'), async (r
 
 // ─── Admin / Staff Atomic Billing Endpoint ───────────────────────────────────
 app.post('/api/admin/bills', requireAuth, requireRoles('master_admin', 'billing_staff'), async (req, res) => {
-  const { data: farmer } = await supabase.from('farmers').select('*').eq('id', req.body.farmer_id).single();
+  if (!supabase) return res.status(503).json({ error: 'Database not configured' });
+  const farmerId = String(req.body?.farmer_id || '').trim();
+  if (!farmerId) return res.status(400).json({ error: 'Farmer ID is required.' });
+  const items = Array.isArray(req.body?.items) ? req.body.items : [];
+  if (items.length === 0) return res.status(400).json({ error: 'At least one bill item is required.' });
+  for (const it of items) {
+    const qty = Number(it?.quantity);
+    const price = Number(it?.unit_price);
+    const discount = Number(it?.discount_amount || 0);
+    const gst = Number(it?.gst_percent || 0);
+    if (!Number.isFinite(qty) || qty <= 0) return res.status(400).json({ error: 'Each item must have a positive quantity.' });
+    if (!Number.isFinite(price) || price < 0) return res.status(400).json({ error: 'Each item must have a non-negative unit price.' });
+    if (!Number.isFinite(discount) || discount < 0) return res.status(400).json({ error: 'Discount amount cannot be negative.' });
+    if (!Number.isFinite(gst) || gst < 0 || gst > 100) return res.status(400).json({ error: 'GST percent must be between 0 and 100.' });
+  }
+  const amountPaid = Number(req.body?.amount_paid || 0);
+  if (!Number.isFinite(amountPaid) || amountPaid < 0) {
+    return res.status(400).json({ error: 'Amount paid must be a valid non-negative number.' });
+  }
+
+  const { data: farmer } = await supabase.from('farmers').select('*').eq('id', farmerId).single();
   if (!farmer) return res.status(404).json({ error: 'Farmer not found' });
 
-  const items = Array.isArray(req.body.items) ? req.body.items : [];
-  const billTotal = items.reduce((sum, it) => {
+  const billTotal = Math.round(items.reduce((sum, it) => {
     const base = Number(it.quantity || 0) * Number(it.unit_price || 0);
     const taxable = Math.max(0, base - Number(it.discount_amount || 0));
     return sum + taxable + (taxable * Number(it.gst_percent || 0)) / 100;
-  }, 0);
-  const amountPaid = Number(req.body.amount_paid || 0);
-  const projectedDue = Number(farmer.outstanding_balance) + Math.max(0, billTotal - amountPaid);
+  }, 0) * 100) / 100;
+  const projectedDue = Math.round((Number(farmer.outstanding_balance || 0) + Math.max(0, billTotal - amountPaid)) * 100) / 100;
 
   const creditBlocked =
     farmer.credit_status === 'disabled' ||
@@ -1589,7 +1816,7 @@ app.post('/api/admin/bills', requireAuth, requireRoles('master_admin', 'billing_
 
   const allowNegative = req.user.role === 'master_admin' && Boolean(req.body.allow_negative_stock);
   const { data, error } = await supabase.rpc('create_bill_with_stock_atomic', {
-    p_farmer_id: req.body.farmer_id,
+    p_farmer_id: farmerId,
     p_staff_id: req.user.staff_id,
     p_items: items,
     p_amount_paid: amountPaid,
@@ -1633,11 +1860,13 @@ app.post('/api/admin/bills/:id/cancel', requireAuth, requireRoles('master_admin'
   });
   if (error) return res.status(400).json({ error: error.message });
   // Phase 6: Reverse any loyalty points awarded on this bill
-  await supabase.rpc('reverse_bill_loyalty_points_atomic', {
-    p_bill_id: req.params.id,
-    p_staff_id: req.user.staff_id,
-    p_reason: reason,
-  }).catch(() => {});
+  try {
+    await supabase.rpc('reverse_bill_loyalty_points_atomic', {
+      p_bill_id: req.params.id,
+      p_staff_id: req.user.staff_id,
+      p_reason: reason,
+    });
+  } catch { /* non-fatal if loyalty migration not active */ }
 
   // Notify farmer of authorized bill cancellation/correction
   const { data: cancelledBill } = await supabase.from('bills').select('id, bill_number, farmer_id, total_amount, farmers(full_name)').eq('id', req.params.id).maybeSingle();
@@ -2225,10 +2454,15 @@ app.get('/api/webhooks/whatsapp', (req, res) => {
 });
 
 app.post('/api/webhooks/whatsapp', async (req, res) => {
+  if (!supabase) return res.status(503).json({ error: 'Database not configured' });
+  const appSecret = String(process.env.WHATSAPP_APP_SECRET || '').trim();
+  if (!appSecret && process.env.NODE_ENV === 'production') {
+    return res.status(503).json({ error: 'WhatsApp webhook secret is not configured.' });
+  }
   const sigCheck = verifyMetaWebhookSignature(
     req.rawBody || Buffer.from(JSON.stringify(req.body || {}), 'utf8'),
     req.get('x-hub-signature-256') || '',
-    process.env.WHATSAPP_APP_SECRET || '',
+    appSecret,
   );
   if (sigCheck.checked && !sigCheck.valid) {
     return res.status(401).json({ error: 'Invalid webhook signature.' });
@@ -2245,16 +2479,18 @@ app.post('/api/webhooks/whatsapp', async (req, res) => {
           const errObj = Array.isArray(s.errors) ? s.errors[0] : null;
           const eventHash = crypto.createHash('sha256').update(`${s.id}:${s.status}:${s.timestamp || ''}:${errObj?.code || ''}`).digest('hex');
 
-          await supabase.from('whatsapp_webhook_events').upsert({
-            event_hash: eventHash,
-            provider_message_id: String(s.id),
-            recipient_wa_id: String(s.recipient_id || ''),
-            event_status: String(s.status),
-            error_code: errObj?.code ? String(errObj.code) : null,
-            error_title: errObj?.title || errObj?.message || null,
-            event_timestamp: eventTs,
-            raw_payload: s,
-          }, { onConflict: 'event_hash', ignoreDuplicates: true }).catch(() => {});
+          try {
+            await supabase.from('whatsapp_webhook_events').upsert({
+              event_hash: eventHash,
+              provider_message_id: String(s.id),
+              recipient_wa_id: String(s.recipient_id || ''),
+              event_status: String(s.status),
+              error_code: errObj?.code ? String(errObj.code) : null,
+              error_title: errObj?.title || errObj?.message || null,
+              event_timestamp: eventTs,
+              raw_payload: s,
+            }, { onConflict: 'event_hash', ignoreDuplicates: true });
+          } catch { /* non-fatal duplicate/schema guard */ }
 
           const allowedStatus = ['sent', 'delivered', 'read', 'failed'].includes(s.status) ? s.status : null;
           if (allowedStatus) {
@@ -2269,7 +2505,9 @@ app.post('/api/webhooks/whatsapp', async (req, res) => {
               update.error_code = errObj?.code ? String(errObj.code) : 'WEBHOOK_FAILED';
               update.error_message = errObj?.title || errObj?.message || 'Delivery failed per Meta webhook.';
             }
-            await supabase.from('whatsapp_message_logs').update(update).eq('provider_message_id', String(s.id)).catch(() => {});
+            try {
+              await supabase.from('whatsapp_message_logs').update(update).eq('provider_message_id', String(s.id));
+            } catch { /* non-fatal status sync guard */ }
           }
         }
       }
@@ -2423,17 +2661,24 @@ app.get('/api/admin/overdue-bills', requireAuth, requireRoles('master_admin', 'b
 });
 
 app.post('/api/admin/payments', requireAuth, requireRoles('master_admin', 'billing_staff', 'collection_staff'), async (req, res) => {
+  if (!supabase) return res.status(503).json({ error: 'Database not configured' });
+  const farmerId = String(req.body?.farmer_id || '').trim();
+  const amountPaid = Number(req.body?.amount_paid);
+  if (!farmerId) return res.status(400).json({ error: 'Farmer ID is required.' });
+  if (!Number.isFinite(amountPaid) || amountPaid <= 0) {
+    return res.status(400).json({ error: 'Payment amount must be greater than zero.' });
+  }
   if (req.user.role === 'collection_staff') {
-    const { data: farmer } = await supabase.from('farmers').select('assigned_collector_id').eq('id', req.body?.farmer_id).single();
+    const { data: farmer } = await supabase.from('farmers').select('assigned_collector_id').eq('id', farmerId).single();
     if (!farmer || farmer.assigned_collector_id !== req.user.staff_id) {
       return res.status(403).json({ error: 'Collection staff can only collect payments from assigned farmers.' });
     }
   }
   const { data, error } = await supabase.rpc('record_payment_atomic', {
-    p_farmer_id: req.body.farmer_id,
+    p_farmer_id: farmerId,
     p_staff_id: req.user.staff_id,
     p_bill_ids: req.body.bill_ids?.length ? req.body.bill_ids : null,
-    p_amount_paid: Number(req.body.amount_paid || 0),
+    p_amount_paid: Math.round(amountPaid * 100) / 100,
     p_payment_mode: req.body.payment_mode || 'cash',
     p_reference_note: req.body.reference_note || '',
     p_idempotency_key: req.body.idempotency_key || '',
@@ -7916,9 +8161,13 @@ app.use((err, _req, res, _next) => {
 const port = Number(process.env.PORT || 3000);
 const server = app.listen(port, '0.0.0.0', () => {
   console.log(
-    `[SKAS] Sri Kumaran Agro Service API listening on 0.0.0.0:${port} (env=${process.env.NODE_ENV || 'development'}, db=${Boolean(supabase)}, minimoth=${isMiniMothConfigured()})`,
+    `[SKAS] Sri Kumaran Agro Service API listening on 0.0.0.0:${port} (node=${process.version}, env=${process.env.NODE_ENV || 'development'}, db=${Boolean(supabase)}, anon=${Boolean(supabaseAnonKey)}, jwt=${Boolean(jwtSecret)}, minimoth=${isMiniMothConfigured()})`,
   );
 });
+// Match Render reverse-proxy keep-alive timeouts to prevent intermittent HTTP 502 resets
+server.keepAliveTimeout = 65_000;
+server.headersTimeout = 66_000;
+server.requestTimeout = 30_000;
 
 // Process due scheduled notification campaigns once per minute when Supabase is connected
 const scheduledTimer = supabase
@@ -8377,4 +8626,11 @@ function handleShutdown(signal) {
 }
 process.on('SIGTERM', () => handleShutdown('SIGTERM'));
 process.on('SIGINT', () => handleShutdown('SIGINT'));
+process.on('unhandledRejection', (reason) => {
+  console.error('[SKAS] Unhandled promise rejection:', sanitizeDbError(reason instanceof Error ? reason : { message: String(reason) }));
+});
+process.on('uncaughtException', (err) => {
+  console.error('[SKAS] Uncaught exception:', sanitizeDbError(err));
+  handleShutdown('uncaughtException');
+});
 

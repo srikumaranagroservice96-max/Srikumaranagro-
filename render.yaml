@@ -6,13 +6,15 @@ services:
     plan: free
     buildCommand: npm ci --omit=dev
     startCommand: npm start
-    healthCheckPath: /api/health
+    healthCheckPath: /health
     autoDeploy: true
     envVars:
       - key: NODE_ENV
         value: production
       - key: NODE_VERSION
-        value: "20"
+        value: "22"
+      - key: SUPABASE_TIMEOUT_MS
+        value: "10000"
       # Render injects PORT automatically; backend binds to 0.0.0.0:process.env.PORT
       - key: SUPABASE_URL
         sync: false
@@ -47,6 +49,8 @@ services:
       - key: WHATSAPP_BUSINESS_ACCOUNT_ID
         sync: false
       - key: WHATSAPP_VERIFY_TOKEN
+        sync: false
+      - key: WHATSAPP_APP_SECRET
         sync: false
       - key: SHOP_WHATSAPP_NUMBER
         sync: false

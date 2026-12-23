@@ -12,7 +12,11 @@ import java.util.concurrent.TimeUnit
 
 object BackendConfig {
     val apiBaseUrl: String
-        get() = BuildConfig.API_BASE_URL.trim().let { if (it.endsWith("/")) it else "$it/" }
+        get() {
+            val raw = BuildConfig.API_BASE_URL.trim().trimEnd('/')
+            if (raw.isBlank()) return ""
+            return if (raw.endsWith("/api", ignoreCase = true)) "$raw/" else "$raw/api/"
+        }
 
     val supabaseUrl: String
         get() = BuildConfig.SUPABASE_URL.trim()
@@ -55,8 +59,9 @@ class ApiClient(private val tokenProvider: () -> String?) {
                 }
             },
         )
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
+        .connectTimeout(35, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .writeTimeout(35, TimeUnit.SECONDS)
         .build()
 
     val service: AgroApiService by lazy {

@@ -152,6 +152,7 @@ class MainActivity : ComponentActivity() {
                                     onSendOtp = vm::sendOtp,
                                     onVerifyOtp = vm::verifyOtp,
                                     onResetOtp = vm::resetOtpStep,
+                                    onCheckOtpStatus = vm::checkOtpStatus,
                                     onStaffLogin = vm::loginStaff,
                                     onRequestAdminPasswordReset = vm::requestAdminPasswordReset,
                                     onRequestRegistration = vm::submitFarmerRegistrationRequest,

@@ -36,6 +36,9 @@ interface AgroApiService {
     @POST("auth/farmer/send-otp")
     suspend fun sendFarmerOtp(@Body request: SendOtpRequest): SendOtpResponse
 
+    @GET("auth/farmer/otp-status/{otp_id}")
+    suspend fun getFarmerOtpStatus(@Path("otp_id") otpId: String): com.example.data.model.OtpStatusResponse
+
     @POST("auth/farmer/verify-otp")
     suspend fun verifyFarmerOtp(@Body request: VerifyOtpRequest): AuthSessionResponse
 

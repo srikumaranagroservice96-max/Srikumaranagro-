@@ -21,6 +21,82 @@
 
 begin;
 
+-- 0. Ensure prerequisite base tables exist (matches supabase/schema.sql exactly;
+--    no-ops safely when schema.sql was already applied; creates zero duplicates)
+create table if not exists public.push_subscriptions (
+    id uuid primary key default gen_random_uuid(),
+    farmer_id uuid references public.farmers(id) on delete cascade,
+    staff_id uuid references public.staff_users(id) on delete cascade,
+    channel text not null default 'fcm_android' check (channel in ('web_push', 'android_local_sync', 'fcm_android')),
+    endpoint text not null unique,
+    p256dh text not null default '',
+    auth_key text not null default '',
+    device_label text not null default '',
+    is_active boolean not null default true,
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now()
+);
+create index if not exists idx_push_subs_farmer on public.push_subscriptions (farmer_id, is_active);
+
+create table if not exists public.farmer_notification_preferences (
+    farmer_id uuid primary key references public.farmers(id) on delete cascade,
+    promotional_enabled boolean not null default true,
+    advisory_enabled boolean not null default true,
+    offers_enabled boolean not null default true,
+    statement_alerts_enabled boolean not null default true,
+    updated_at timestamptz not null default now()
+);
+
+create table if not exists public.payment_reminder_settings (
+    id integer primary key default 1 check (id = 1),
+    enabled boolean not null default false,
+    frequency_days integer not null default 7 check (frequency_days >= 1 and frequency_days <= 90),
+    due_date date,
+    min_outstanding_amount numeric(12,2) not null default 500 check (min_outstanding_amount >= 0),
+    template_name text not null default 'skas_payment_reminder',
+    message_template text not null default E'SRI KUMARAN AGRO SERVICE\nDear {Farmer Name},\nYour account currently has an outstanding balance of ₹{Outstanding Balance}.\nPlease contact our shop for payment or account clarification.\nThank you.',
+    updated_by uuid references public.staff_users(id),
+    updated_at timestamptz not null default now()
+);
+insert into public.payment_reminder_settings (id) values (1) on conflict (id) do nothing;
+
+create table if not exists public.farmer_offers (
+    id uuid primary key default gen_random_uuid(),
+    offer_name text not null,
+    offer_type text not null check (offer_type in ('seasonal', 'crop', 'product', 'loyalty', 'new_farmer', 'festival', 'bulk')),
+    description text not null default '',
+    eligible_product_ids uuid[] not null default '{}',
+    eligible_tiers text[] not null default '{}',
+    min_purchase_amount numeric(12,2) not null default 0,
+    discount_type text not null check (discount_type in ('flat', 'percent')),
+    discount_value numeric(12,2) not null check (discount_value >= 0),
+    valid_from date not null default current_date,
+    valid_to date,
+    usage_limit integer not null default 0,
+    used_count integer not null default 0,
+    image_url text,
+    is_active boolean not null default true,
+    created_by uuid references public.staff_users(id),
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now()
+);
+
+create table if not exists public.business_settings (
+    id integer primary key default 1 check (id = 1),
+    business_name text not null default 'SRI KUMARAN AGRO SERVICE',
+    address text not null default '',
+    phone text not null default '',
+    email text not null default '',
+    gstin text,
+    state_code text not null default '',
+    gst_enabled boolean not null default false,
+    invoice_terms text not null default 'Goods once sold will be adjusted only via authorized credit note.',
+    custom_payment_modes text[] not null default '{}',
+    updated_by uuid references public.staff_users(id),
+    updated_at timestamptz not null default now()
+);
+insert into public.business_settings (id) values (1) on conflict (id) do nothing;
+
 -- 1. Extend public.notifications for rich deep-links, read tracking & soft-delete
 alter table public.notifications
     add column if not exists dedup_key text,
@@ -278,6 +354,16 @@ create trigger trg_notif_logs_updated_at
     before update on public.notification_delivery_logs
     for each row execute function public.set_notif_updated_at();
 
+drop trigger if exists trg_push_subs_updated_at on public.push_subscriptions;
+create trigger trg_push_subs_updated_at
+    before update on public.push_subscriptions
+    for each row execute function public.set_notif_updated_at();
+
+drop trigger if exists trg_farmer_notif_prefs_updated_at on public.farmer_notification_preferences;
+create trigger trg_farmer_notif_prefs_updated_at
+    before update on public.farmer_notification_preferences
+    for each row execute function public.set_notif_updated_at();
+
 -- 11. Helper RPC: Mark all visible notifications read for a farmer
 create or replace function public.mark_all_farmer_notifications_read(p_farmer_id uuid)
 returns integer
@@ -299,12 +385,32 @@ begin
 end;
 $$;
 
--- 12. Row-Level Security (RLS)
+-- 12. Row-Level Security (RLS) & Least-Privilege Grants
+alter table public.push_subscriptions enable row level security;
+alter table public.farmer_notification_preferences enable row level security;
+alter table public.payment_reminder_settings enable row level security;
+alter table public.farmer_offers enable row level security;
+alter table public.business_settings enable row level security;
 alter table public.notification_category_settings enable row level security;
 alter table public.notification_campaigns enable row level security;
 alter table public.notification_delivery_logs enable row level security;
 
 -- Lock admin/internal tables from direct anon/authenticated access (accessed strictly via service-role backend)
+drop policy if exists "deny_all_reminder_settings" on public.payment_reminder_settings;
+create policy "deny_all_reminder_settings"
+    on public.payment_reminder_settings for all to anon, authenticated
+    using (false) with check (false);
+
+drop policy if exists "deny_all_farmer_offers" on public.farmer_offers;
+create policy "deny_all_farmer_offers"
+    on public.farmer_offers for all to anon, authenticated
+    using (false) with check (false);
+
+drop policy if exists "deny_all_business_settings" on public.business_settings;
+create policy "deny_all_business_settings"
+    on public.business_settings for all to anon, authenticated
+    using (false) with check (false);
+
 drop policy if exists "deny_all_notif_categories" on public.notification_category_settings;
 create policy "deny_all_notif_categories"
     on public.notification_category_settings for all to anon, authenticated
@@ -320,13 +426,14 @@ create policy "deny_all_notif_delivery_logs"
     on public.notification_delivery_logs for all to anon, authenticated
     using (false) with check (false);
 
--- Ensure farmers can only read their own non-deleted notifications if accessed directly via Supabase Auth JWT
+-- Ensure farmers can only read their own non-deleted notifications via JWT claim `farmer_id`
+-- (Matches supabase/schema.sql & 20261221_full_core_postgresql.sql; avoids non-existent auth_user_id)
 drop policy if exists "notifications_select_own" on public.notifications;
 create policy "notifications_select_own"
     on public.notifications for select to authenticated
     using (
         deleted_by_farmer = false
-        and farmer_id in (select id from public.farmers where auth_user_id = auth.uid())
+        and farmer_id::text = auth.jwt() ->> 'farmer_id'
     );
 
 -- Ensure farmers can only view their own push device registrations (never other farmers' tokens)
@@ -334,14 +441,27 @@ drop policy if exists "deny_all_push_subscriptions" on public.push_subscriptions
 drop policy if exists "push_subs_select_own" on public.push_subscriptions;
 create policy "push_subs_select_own"
     on public.push_subscriptions for select to authenticated
-    using (farmer_id in (select id from public.farmers where auth_user_id = auth.uid()));
+    using (farmer_id::text = auth.jwt() ->> 'farmer_id');
 
 -- Ensure farmers can only view their own preferences
 drop policy if exists "deny_all_farmer_notif_prefs" on public.farmer_notification_preferences;
 drop policy if exists "farmer_notif_prefs_select_own" on public.farmer_notification_preferences;
 create policy "farmer_notif_prefs_select_own"
     on public.farmer_notification_preferences for select to authenticated
-    using (farmer_id in (select id from public.farmers where auth_user_id = auth.uid()));
+    using (farmer_id::text = auth.jwt() ->> 'farmer_id');
+
+-- Least-privilege table grants
+revoke all on public.payment_reminder_settings, public.farmer_offers, public.business_settings,
+    public.notification_category_settings, public.notification_campaigns,
+    public.notification_delivery_logs from anon, authenticated;
+revoke insert, update, delete on public.push_subscriptions, public.farmer_notification_preferences,
+    public.notifications from anon, authenticated;
+
+grant select, insert, update, delete on
+    public.push_subscriptions, public.farmer_notification_preferences,
+    public.payment_reminder_settings, public.farmer_offers, public.business_settings,
+    public.notification_category_settings, public.notification_campaigns,
+    public.notification_delivery_logs to service_role;
 
 -- Revoke execute from public/anon on service-role RPC
 revoke all on function public.mark_all_farmer_notifications_read(uuid) from public, anon, authenticated;

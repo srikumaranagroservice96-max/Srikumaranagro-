@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -129,6 +130,7 @@ fun AuthScreen(
     onSendOtp: (String) -> Unit,
     onVerifyOtp: (String) -> Unit,
     onResetOtp: () -> Unit,
+    onCheckOtpStatus: () -> Unit = {},
     onStaffLogin: (String, String) -> Unit,
     onRequestAdminPasswordReset: (String) -> Unit,
     onRequestRegistration: (name: String, mobile: String, village: String, district: String) -> Unit,
@@ -479,14 +481,54 @@ fun AuthScreen(
                                         modifier = Modifier.fillMaxWidth().testTag("otp_input"),
                                     )
                                     Spacer(modifier = Modifier.height(6.dp))
+                                    val channelLabel = when (uiState.otpChannel?.lowercase()) {
+                                        "whatsapp" -> "WhatsApp"
+                                        "sms" -> "SMS"
+                                        else -> "WhatsApp / SMS"
+                                    }
+                                    val deliveryLabel = uiState.otpDeliveryStatus
+                                        ?.takeIf { it.isNotBlank() }
+                                        ?.replace('_', ' ')
+                                        ?.replaceFirstChar { it.uppercase() }
                                     Text(
-                                        text = "Code sent via WhatsApp / SMS • Valid for 5 minutes",
+                                        text = if (deliveryLabel != null) {
+                                            "Channel: $channelLabel • Status: $deliveryLabel • Valid 5 min"
+                                        } else {
+                                            "Code sent via $channelLabel • Valid for 5 minutes"
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = SecondaryInk,
                                         textAlign = TextAlign.Center,
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("otp_delivery_status_text"),
                                     )
-                                    Spacer(modifier = Modifier.height(14.dp))
+                                    if (!uiState.otpId.isNullOrBlank()) {
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            TextButton(
+                                                onClick = onCheckOtpStatus,
+                                                enabled = !uiState.isCheckingOtpStatus && !uiState.isLoading,
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("check_otp_status_button"),
+                                            ) {
+                                                Text(
+                                                    text = if (uiState.isCheckingOtpStatus) {
+                                                        "Checking Delivery Status…"
+                                                    } else {
+                                                        "Check Delivery Status"
+                                                    },
+                                                    color = if (uiState.isCheckingOtpStatus) SecondaryInk else ForestGreen,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(10.dp))
                                     EmeraldPrimaryButton(
                                         text = "Secure Login",
                                         isLoading = uiState.isLoading,

@@ -23,6 +23,34 @@
 
 begin;
 
+-- 0. Ensure public.whatsapp_message_logs exists (matches supabase/schema.sql exactly;
+--    no-ops safely when schema.sql was already applied)
+create table if not exists public.whatsapp_message_logs (
+    id uuid primary key default gen_random_uuid(),
+    farmer_id uuid not null references public.farmers(id),
+    bill_id uuid references public.bills(id),
+    message_type text not null check (message_type in ('bill', 'statement', 'reminder', 'custom')),
+    template_name text not null default '',
+    recipient_mobile text not null,
+    message_body text not null,
+    pdf_attached boolean not null default false,
+    provider_message_id text,
+    status text not null default 'queued' check (status in ('queued', 'sent', 'delivered', 'read', 'failed', 'skipped_opt_out')),
+    error_message text,
+    retry_count integer not null default 0,
+    reminder_period_key text,
+    sent_by uuid references public.staff_users(id),
+    sent_at timestamptz not null default now(),
+    updated_at timestamptz not null default now()
+);
+create index if not exists idx_wa_logs_farmer_date on public.whatsapp_message_logs (farmer_id, sent_at desc);
+
+-- Ensure WhatsApp consent & opt-out columns used by backend routes exist on public.farmers
+alter table public.farmers
+    add column if not exists whatsapp_consent boolean not null default false,
+    add column if not exists whatsapp_opt_out_at timestamptz,
+    add column if not exists payment_due_date date;
+
 -- 1. Extend public.whatsapp_message_logs safely
 alter table public.whatsapp_message_logs
     add column if not exists payment_id uuid references public.payments(id) on delete set null,
@@ -194,8 +222,14 @@ begin
 end $$;
 
 -- 5. Strict RLS: only backend service_role may read/write templates & webhook logs
+alter table public.whatsapp_message_logs enable row level security;
 alter table public.whatsapp_templates enable row level security;
 alter table public.whatsapp_webhook_events enable row level security;
+
+drop policy if exists "wa_logs_select_own" on public.whatsapp_message_logs;
+create policy "wa_logs_select_own"
+    on public.whatsapp_message_logs for select to authenticated
+    using (farmer_id::text = auth.jwt() ->> 'farmer_id');
 
 drop policy if exists "deny_all_whatsapp_templates" on public.whatsapp_templates;
 create policy "deny_all_whatsapp_templates"
@@ -206,5 +240,10 @@ drop policy if exists "deny_all_whatsapp_webhook_events" on public.whatsapp_webh
 create policy "deny_all_whatsapp_webhook_events"
     on public.whatsapp_webhook_events for all to anon, authenticated
     using (false) with check (false);
+
+revoke insert, update, delete on public.whatsapp_message_logs from anon, authenticated;
+revoke all on public.whatsapp_templates, public.whatsapp_webhook_events from anon, authenticated;
+grant select, insert, update, delete on
+    public.whatsapp_message_logs, public.whatsapp_templates, public.whatsapp_webhook_events to service_role;
 
 commit;

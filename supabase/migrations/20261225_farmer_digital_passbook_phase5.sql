@@ -2,29 +2,95 @@
 -- SRI KUMARAN AGRO SERVICE — FARMER DIGITAL PASSBOOK PHASE 5
 -- File: supabase/migrations/20261225_farmer_digital_passbook_phase5.sql
 --
--- Strictly additive & idempotent. Run AFTER:
---   1. supabase/schema.sql (or 20261221_full_core_postgresql.sql)
---   2. 20261221_push_notifications_system.sql
---   3. 20261222_push_notifications_phase2.sql
---   4. 20261223_credit_reminder_system_phase3.sql
---   5. 20261224_whatsapp_automation_phase4.sql
+-- Self-healing, strictly additive & idempotent PostgreSQL migration.
+-- Supabase PostgreSQL ONLY — no Firebase / Firestore database.
 --
 -- Reuses EXISTING financial tables (NO duplicate ledger/bill/payment tables):
---   public.farmers, public.bills, public.bill_items, public.payments,
---   public.payment_allocations, public.account_ledger, public.audit_logs,
---   public.notifications, public.business_settings
+--   public.farmers, public.staff_users, public.bills, public.payments,
+--   public.payment_allocations, public.account_ledger, public.audit_logs
 --
--- Adds ONLY missing Phase 5 features:
---   1. Idempotency key & performance indexes on existing account_ledger / payments
---   2. Farmer account correction / verification requests table (read-only disputes)
---   3. Transaction-safe SECURITY DEFINER RPC: record_ledger_adjustment_atomic
---   4. Consistent summary RPC: get_farmer_passbook_summary
---   5. Strict RLS policies & least-privilege grants
+-- Includes:
+--   1. Prerequisite table/enum checks (fail fast with clear message)
+--   2. Safe public.set_updated_at() & public.set_notif_updated_at() helpers
+--      created BEFORE any trigger references them
+--   3. Idempotency key & performance indexes on account_ledger / payments
+--   4. Farmer account correction / verification requests table + RLS + grants
+--      + guarded updated_at trigger (only attached when updated_at exists)
+--   5. Transaction-safe SECURITY DEFINER RPC: record_ledger_adjustment_atomic
+--   6. Consistent summary RPC: get_farmer_passbook_summary
+--   7. Least-privilege grants (service_role only for mutations/RPCs)
+--
+-- Preserves all existing data. Never drops, truncates, or resets tables.
 -- ============================================================================
 
 begin;
 
--- 1. Idempotency & lookup columns on existing public.account_ledger
+-- 0. Verify core prerequisite tables & ledger enum exist
+do $$
+begin
+    if to_regclass('public.farmers') is null then
+        raise exception 'Missing public.farmers. Run 20261221_full_core_postgresql.sql first.';
+    end if;
+    if to_regclass('public.staff_users') is null then
+        raise exception 'Missing public.staff_users. Run 20261221_create_staff_users.sql first.';
+    end if;
+    if to_regclass('public.bills') is null then
+        raise exception 'Missing public.bills. Run 20261221_full_core_postgresql.sql first.';
+    end if;
+    if to_regclass('public.payments') is null then
+        raise exception 'Missing public.payments. Run 20261221_full_core_postgresql.sql first.';
+    end if;
+    if to_regclass('public.payment_allocations') is null then
+        raise exception 'Missing public.payment_allocations. Run 20261221_full_core_postgresql.sql first.';
+    end if;
+    if to_regclass('public.account_ledger') is null then
+        raise exception 'Missing public.account_ledger. Run 20261221_full_core_postgresql.sql first.';
+    end if;
+    if to_regclass('public.audit_logs') is null then
+        raise exception 'Missing public.audit_logs. Run 20261221_full_core_postgresql.sql first.';
+    end if;
+    if to_regtype('public.ledger_entry_type') is null then
+        raise exception 'Missing enum public.ledger_entry_type. Run 20261221_full_core_postgresql.sql first.';
+    end if;
+    if not exists (
+        select 1
+        from pg_enum e
+        join pg_type t on t.oid = e.enumtypid
+        join pg_namespace n on n.oid = t.typnamespace
+        where n.nspname = 'public'
+          and t.typname = 'ledger_entry_type'
+          and e.enumlabel = 'adjustment'
+    ) then
+        raise exception 'Enum public.ledger_entry_type is missing value ''adjustment''.';
+    end if;
+end $$;
+
+-- 1. Create or replace updated_at trigger functions BEFORE any trigger references them
+create or replace function public.set_updated_at()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+begin
+    new.updated_at := now();
+    return new;
+end;
+$$;
+
+create or replace function public.set_notif_updated_at()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+begin
+    new.updated_at := now();
+    return new;
+end;
+$$;
+
+-- 2. Idempotency & lookup columns + performance indexes on existing tables
+--    (NOTE: account_ledger, payments, payment_allocations, audit_logs have NO updated_at
+--     trigger attached here; account_ledger & audit_logs remain strictly append-only.)
 alter table public.account_ledger
     add column if not exists idempotency_key text,
     add column if not exists adjustment_reason text;
@@ -42,7 +108,7 @@ create index if not exists idx_payment_allocations_bill_id
 create index if not exists idx_payments_farmer_date
     on public.payments (farmer_id, payment_date desc);
 
--- 2. Farmer account correction / verification requests
+-- 3. Farmer account correction / verification requests
 -- Farmers may ONLY submit a request to review a bill/payment/balance.
 -- Farmers can NEVER edit financial balances, bills, payments, or ledger entries.
 create table if not exists public.account_correction_requests (
@@ -65,29 +131,47 @@ create table if not exists public.account_correction_requests (
     updated_at timestamptz not null default now()
 );
 
+alter table public.account_correction_requests
+    add column if not exists updated_at timestamptz not null default now();
+
 create index if not exists idx_correction_requests_farmer_created
     on public.account_correction_requests (farmer_id, created_at desc);
 
 create index if not exists idx_correction_requests_status
     on public.account_correction_requests (status, created_at desc);
 
-drop trigger if exists trg_account_correction_requests_updated_at on public.account_correction_requests;
-create trigger trg_account_correction_requests_updated_at
-    before update on public.account_correction_requests
-    for each row execute function public.set_notif_updated_at();
+-- Attach updated_at trigger using public.set_updated_at() only if updated_at column exists
+do $$
+begin
+    if exists (
+        select 1
+        from information_schema.columns
+        where table_schema = 'public'
+          and table_name = 'account_correction_requests'
+          and column_name = 'updated_at'
+    ) then
+        drop trigger if exists trg_account_correction_requests_updated_at on public.account_correction_requests;
+        create trigger trg_account_correction_requests_updated_at
+            before update on public.account_correction_requests
+            for each row execute function public.set_updated_at();
+    end if;
+end $$;
 
--- Strict RLS: deny direct anon/authenticated access (all access goes through JWT-verified backend)
+-- Strict RLS & least-privilege grants (all access goes through JWT-verified backend)
 alter table public.account_correction_requests enable row level security;
 
-drop policy if exists deny_all_account_correction_requests on public.account_correction_requests;
-create policy deny_all_account_correction_requests
+drop policy if exists "deny_all_account_correction_requests" on public.account_correction_requests;
+create policy "deny_all_account_correction_requests"
     on public.account_correction_requests
     for all
     to anon, authenticated
     using (false)
     with check (false);
 
--- 3. Authorized, transaction-safe, idempotent Credit / Debit Adjustment RPC
+revoke all on public.account_correction_requests from anon, authenticated;
+grant select, insert, update, delete on public.account_correction_requests to service_role;
+
+-- 4. Authorized, transaction-safe, idempotent Credit / Debit Adjustment RPC
 -- Accounting convention:
 --   debit  -> INCREASES amount owed by farmer (e.g. bill correction increase / debit note)
 --   credit -> DECREASES amount owed by farmer (e.g. credit note / rebate / authorized discount)
@@ -185,7 +269,7 @@ begin
         description, debit_amount, credit_amount, running_balance,
         created_by, idempotency_key, adjustment_reason
     ) values (
-        p_farmer_id, 'adjustment', v_ref, p_bill_id,
+        p_farmer_id, 'adjustment'::public.ledger_entry_type, v_ref, p_bill_id,
         v_desc, v_debit, v_credit, v_new_balance,
         p_staff_id, v_idem, v_reason
     ) returning id into v_entry_id;
@@ -227,7 +311,7 @@ begin
 end;
 $$;
 
--- 4. Consistent passbook summary RPC derived strictly from real database rows
+-- 5. Consistent passbook summary RPC derived strictly from real database rows
 create or replace function public.get_farmer_passbook_summary(
     p_farmer_id uuid,
     p_from date default null,

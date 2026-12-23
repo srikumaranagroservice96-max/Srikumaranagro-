@@ -59,6 +59,10 @@ data class MainUiState(
     val otpSent: Boolean = false,
     val otpResendSeconds: Int = 0,
     val otpMobile: String = "",
+    val otpId: String? = null,
+    val otpChannel: String? = null,
+    val otpDeliveryStatus: String? = null,
+    val isCheckingOtpStatus: Boolean = false,
     // Farmer Data (strictly populated from real backend responses)
     val latestBill: Bill? = null,
     val bills: List<Bill> = emptyList(),
@@ -293,6 +297,10 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
                             isLoading = false,
                             otpSent = true,
                             otpMobile = clean,
+                            otpId = resp.otpId?.takeIf { id -> id.isNotBlank() },
+                            otpChannel = resp.deliveryChannel?.takeIf { ch -> ch.isNotBlank() },
+                            otpDeliveryStatus = "sent",
+                            isCheckingOtpStatus = false,
                             otpResendSeconds = resp.resendAfterSeconds,
                             statusMessage = if (resp.provider == "minimoth") {
                                 "OTP sent to +91 $clean via MiniMoth (WhatsApp / SMS fallback)."
@@ -309,9 +317,52 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun checkOtpStatus() {
+        val currentOtpId = _uiState.value.otpId?.takeIf { it.isNotBlank() } ?: return
+        if (_uiState.value.isCheckingOtpStatus) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCheckingOtpStatus = true, errorMessage = null) }
+            repository.checkFarmerOtpStatus(currentOtpId)
+                .onSuccess { statusResp ->
+                    val channelLabel = when (statusResp.channel.lowercase()) {
+                        "whatsapp" -> "WhatsApp"
+                        "sms" -> "SMS"
+                        else -> "WhatsApp / SMS"
+                    }
+                    val statusLabel = statusResp.status.replace('_', ' ').replaceFirstChar { it.uppercase() }
+                    _uiState.update {
+                        it.copy(
+                            isCheckingOtpStatus = false,
+                            otpChannel = statusResp.channel,
+                            otpDeliveryStatus = statusResp.status,
+                            statusMessage = "Delivery status: $statusLabel via $channelLabel.",
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isCheckingOtpStatus = false,
+                            errorMessage = err.message ?: "Unable to check OTP delivery status.",
+                        )
+                    }
+                }
+        }
+    }
+
     fun resetOtpStep() {
         otpTimerJob?.cancel()
-        _uiState.update { it.copy(otpSent = false, otpResendSeconds = 0, errorMessage = null) }
+        _uiState.update {
+            it.copy(
+                otpSent = false,
+                otpResendSeconds = 0,
+                otpId = null,
+                otpChannel = null,
+                otpDeliveryStatus = null,
+                isCheckingOtpStatus = false,
+                errorMessage = null,
+            )
+        }
     }
 
     private fun startOtpCountdown(seconds: Int) {
@@ -347,6 +398,10 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
                             session = SessionState.FarmerSignedIn(farmer),
                             farmerTab = FarmerTab.HOME,
                             otpSent = false,
+                            otpId = null,
+                            otpChannel = null,
+                            otpDeliveryStatus = null,
+                            isCheckingOtpStatus = false,
                             statusMessage = null,
                         )
                     }

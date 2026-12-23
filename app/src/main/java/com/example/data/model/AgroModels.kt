@@ -325,6 +325,15 @@ data class SendOtpResponse(
 )
 
 @JsonClass(generateAdapter = true)
+data class OtpStatusResponse(
+    @Json(name = "otp_id") val otpId: String = "",
+    val status: String = "unknown",
+    val channel: String = "whatsapp_or_sms",
+    @Json(name = "expires_at") val expiresAt: String? = null,
+    val verified: Boolean = false,
+)
+
+@JsonClass(generateAdapter = true)
 data class VerifyOtpRequest(
     @Json(name = "mobile_number") val mobileNumber: String,
     val otp: String,

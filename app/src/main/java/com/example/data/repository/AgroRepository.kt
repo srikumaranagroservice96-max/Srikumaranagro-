@@ -110,6 +110,10 @@ class AgroRepository {
         service.sendFarmerOtp(SendOtpRequest(mobile))
     }
 
+    suspend fun checkFarmerOtpStatus(otpId: String): Result<com.example.data.model.OtpStatusResponse> = guardedAuth {
+        service.getFarmerOtpStatus(otpId.trim())
+    }
+
     suspend fun verifyFarmerOtp(mobile: String, otp: String): Result<AuthSessionResponse> = guardedAuth {
         service.verifyFarmerOtp(VerifyOtpRequest(mobile, otp)).also {
             if (it.accessToken.isNotBlank()) accessToken = it.accessToken

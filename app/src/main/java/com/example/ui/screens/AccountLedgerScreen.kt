@@ -94,7 +94,13 @@ fun AccountLedgerScreen(
                     onClick = {
                         PdfExporter.exportAndShareLedgerPdf(
                             context, farmer, uiState.ledgerEntries, uiState.bills, uiState.payments,
-                        )
+                        ).onFailure { err ->
+                            android.widget.Toast.makeText(
+                                context,
+                                err.message ?: "Unable to export statement PDF.",
+                                android.widget.Toast.LENGTH_LONG,
+                            ).show()
+                        }
                     },
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.testTag("download_statement_button"),
@@ -107,7 +113,13 @@ fun AccountLedgerScreen(
                     onClick = {
                         PdfExporter.printLedgerStatementPdf(
                             context, farmer, uiState.ledgerEntries, uiState.bills, uiState.payments,
-                        )
+                        ).onFailure { err ->
+                            android.widget.Toast.makeText(
+                                context,
+                                err.message ?: "Unable to print statement PDF.",
+                                android.widget.Toast.LENGTH_LONG,
+                            ).show()
+                        }
                     },
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.testTag("print_statement_button"),

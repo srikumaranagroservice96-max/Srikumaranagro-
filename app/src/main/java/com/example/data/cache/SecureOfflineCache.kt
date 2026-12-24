@@ -20,7 +20,7 @@ import javax.crypto.spec.GCMParameterSpec
 /**
  * Security-hardened local cache & session vault for Phase 11.
  * - Encrypts session token & private farmer offline snapshot with Android Keystore AES-256-GCM.
- * - NEVER stores OTPs, passwords, payment secrets, or Supabase service-role keys.
+ * - NEVER stores OTPs, passwords, payment secrets, or server API keys.
  * - Strictly wipes all cached account data on logout or account switch.
  */
 class SecureOfflineCache(context: Context) {

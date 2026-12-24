@@ -84,7 +84,7 @@ googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.W
 // This makes it easy to add them back in the future if needed.
 dependencies {
   implementation(platform(libs.androidx.compose.bom))
-  // Supabase PostgreSQL is the sole database. FCM Messaging is used ONLY as Android OS push transport.
+  // FCM Messaging is used ONLY as Android OS push notification transport.
   implementation(platform(libs.firebase.bom))
   implementation(libs.firebase.messaging)
   // implementation(libs.accompanist.permissions)

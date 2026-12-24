@@ -40,7 +40,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -113,7 +112,7 @@ private data class AmbientOrb(
  * - Rotating holographic orbital halo behind the brand emblem
  * - Deep emerald gradient, midnight black accents, flowing energy waves, floating 3D particles
  * - Optional subtle device-tilt parallax (lifecycle-safe, disabled when reduced motion enabled)
- * - Liquid-glass FARMER LOGIN & ADMIN LOGIN buttons with emerald edge lighting & energy ripple
+ * - Liquid-glass FARMER LOGIN button with emerald edge lighting & energy ripple
  * - Coordinated emerald particle dissolve transition into the login panel
  */
 @Composable
@@ -121,7 +120,6 @@ fun LandingScreen(
     language: AppLanguage,
     onToggleLanguage: () -> Unit,
     onFarmerLogin: () -> Unit,
-    onAdminLogin: () -> Unit,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -456,20 +454,13 @@ fun LandingScreen(
                         onClick = { triggerLoginTransition(onFarmerLogin) },
                         modifier = Modifier.fillMaxWidth().testTag("landing_farmer_login_btn"),
                     )
-                    LiquidGlassButton(
-                        text = "ADMIN LOGIN",
-                        leadingIcon = Icons.Rounded.AdminPanelSettings,
-                        primary = false,
-                        onClick = { triggerLoginTransition(onAdminLogin) },
-                        modifier = Modifier.fillMaxWidth().testTag("landing_admin_login_btn"),
-                    )
                 }
             }
 
             Spacer(modifier = Modifier.height(18.dp))
 
             Text(
-                text = "Secured by Supabase PostgreSQL",
+                text = "Secure Farmer Portal",
                 fontSize = 12.sp,
                 letterSpacing = 0.8.sp,
                 color = Color.White.copy(alpha = 0.88f),

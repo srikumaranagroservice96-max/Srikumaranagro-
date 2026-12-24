@@ -1,0 +1,59 @@
+# Sri Kumaran Agro Service — Nhost Free Configuration
+# Official docs: https://docs.nhost.io/platform/configuration
+
+[global]
+# Public settings are overridden via Nhost Cloud project settings
+environment = [
+  { name = "SMS_PROVIDER", value = "minimoth" },
+  { name = "DATABASE_NAME", value = "skas_db" },
+]
+
+[hasura]
+version = "v2.43.0-ce"
+
+[hasura.settings]
+corsDomain = ["*"]
+devMode = false
+enableAllowList = false
+enableConsole = false
+enableRemoteSchemaPermissions = false
+inferFunctionPermissions = true
+liveQueriesMultiplexedRefetchInterval = 1000
+stringifyNumericTypes = false
+
+[postgres]
+version = "16.6-20250211-1"
+
+[auth]
+version = "0.35.0"
+
+[auth.redirections]
+clientUrl = "https://your-admin-web.example.org"
+allowedUrls = [
+  "https://your-admin-web.example.org",
+  "https://your-pwa.example.org",
+]
+
+[auth.signUp]
+# Disable open public signup; farmers register via approval workflow and staff are provisioned by Master Admin.
+enabled = false
+
+[auth.user.roles]
+default = "farmer"
+allowed = ["farmer", "field_officer", "stock_manager", "collection_staff", "billing_staff", "branch_manager", "master_admin"]
+
+[auth.user.locale]
+default = "en"
+allowed = ["en", "ta"]
+
+[auth.session.accessToken]
+expiresIn = 900
+
+[auth.session.refreshToken]
+expiresIn = 2592000
+
+[storage]
+version = "0.6.1"
+
+[functions]
+node.version = 20

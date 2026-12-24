@@ -1,0 +1,43 @@
+# Hasura Cron Triggers for Nhost Functions (CRON_SECRET header protected)
+# Replace <SUBDOMAIN> and <REGION> in Nhost Dashboard or via env before enabling.
+- name: skas_credit_reminder_job
+  webhook: "{{NHOST_FUNCTIONS_URL}}/v1/credit-reminder"
+  schedule: "*/15 * * * *"
+  payload:
+    source: hasura_cron
+  headers:
+    - name: x-cron-secret
+      value_from_env: CRON_SECRET
+  retry_conf:
+    num_retries: 2
+    timeout_seconds: 30
+    tolerance_seconds: 600
+  include_in_metadata: true
+
+- name: skas_push_campaign_dispatch
+  webhook: "{{NHOST_FUNCTIONS_URL}}/v1/push-send"
+  schedule: "*/5 * * * *"
+  payload:
+    source: hasura_cron
+  headers:
+    - name: x-cron-secret
+      value_from_env: CRON_SECRET
+  retry_conf:
+    num_retries: 2
+    timeout_seconds: 30
+    tolerance_seconds: 300
+  include_in_metadata: true
+
+- name: skas_whatsapp_retry_queue
+  webhook: "{{NHOST_FUNCTIONS_URL}}/v1/whatsapp-service"
+  schedule: "*/2 * * * *"
+  payload:
+    source: hasura_cron
+  headers:
+    - name: x-cron-secret
+      value_from_env: CRON_SECRET
+  retry_conf:
+    num_retries: 2
+    timeout_seconds: 30
+    tolerance_seconds: 120
+  include_in_metadata: true

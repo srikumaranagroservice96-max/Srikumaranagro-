@@ -265,37 +265,102 @@ fun BackendStatusBanner(
     title: String,
     body: String,
     modifier: Modifier = Modifier,
+    isChecking: Boolean = false,
+    isError: Boolean = false,
+    onRetry: (() -> Unit)? = null,
+    retryLabel: String = "Retry",
 ) {
+    val bgColor = when {
+        isChecking -> Color(0xFFEFF6FF)
+        isError -> Color(0xFFFEE2E2)
+        else -> Color(0xFFFEF3C7)
+    }
+    val borderColor = when {
+        isChecking -> Color(0xFF3B82F6).copy(alpha = 0.40f)
+        isError -> Color(0xFFEF4444).copy(alpha = 0.45f)
+        else -> Color(0xFFF59E0B).copy(alpha = 0.45f)
+    }
+    val titleColor = when {
+        isChecking -> Color(0xFF1E3A8A)
+        isError -> Color(0xFF991B1B)
+        else -> Color(0xFF78350F)
+    }
+    val bodyColor = when {
+        isChecking -> Color(0xFF1D4ED8)
+        isError -> Color(0xFFB91C1C)
+        else -> Color(0xFF92400E)
+    }
+
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = Color(0xFFFEF3C7),
-        border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.45f)),
-        modifier = modifier.fillMaxWidth(),
+        color = bgColor,
+        border = BorderStroke(1.dp, borderColor),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("backend_status_banner"),
     ) {
         Row(
             verticalAlignment = Alignment.Top,
             modifier = Modifier.padding(14.dp),
         ) {
-            Icon(
-                imageVector = Icons.Rounded.CloudOff,
-                contentDescription = title,
-                tint = Color(0xFF92400E),
-                modifier = Modifier.size(20.dp),
-            )
+            if (isChecking) {
+                CircularProgressIndicator(
+                    color = titleColor,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier
+                        .padding(top = 2.dp)
+                        .size(18.dp),
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Rounded.CloudOff,
+                    contentDescription = title,
+                    tint = bodyColor,
+                    modifier = Modifier
+                        .padding(top = 2.dp)
+                        .size(20.dp),
+                )
+            }
             Spacer(modifier = Modifier.width(10.dp))
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleSmall,
-                    color = Color(0xFF78350F),
+                    color = titleColor,
                     fontWeight = FontWeight.Bold,
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = body,
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFF92400E),
+                    color = bodyColor,
                 )
+                if (onRetry != null && !isChecking) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = PureWhite.copy(alpha = 0.85f),
+                        border = BorderStroke(1.dp, borderColor),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .heightIn(min = 40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onRetry)
+                            .testTag("retry_backend_health_btn"),
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        ) {
+                            Text(
+                                text = retryLabel,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = titleColor,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
             }
         }
     }

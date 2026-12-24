@@ -6,7 +6,7 @@ import com.google.firebase.messaging.RemoteMessage
 
 /**
  * Handles real background/killed Android push notifications and FCM token refresh.
- * Transport only — all notification history and device tokens live in Supabase PostgreSQL.
+ * Transport only — all notification history and device tokens live on the backend server.
  */
 class SkasMessagingService : FirebaseMessagingService() {
 

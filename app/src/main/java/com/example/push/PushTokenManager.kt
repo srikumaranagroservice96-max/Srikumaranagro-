@@ -10,8 +10,8 @@ import kotlin.coroutines.resume
 
 /**
  * Safely manages Android FCM device tokens for push transport only.
- * All tokens, preferences, notifications, and logs are stored in Supabase PostgreSQL
- * via the Render Node.js backend. Never crashes if google-services.json is absent.
+ * All tokens, preferences, notifications, and logs are stored on the backend server.
+ * Never crashes if google-services.json is absent.
  */
 object PushTokenManager {
     private const val PREFS_NAME = "skas_push_prefs"

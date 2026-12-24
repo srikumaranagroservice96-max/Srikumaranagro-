@@ -24,9 +24,19 @@ import com.example.data.model.UpdateVisitRequest
 import com.example.data.model.VerifyOtpRequest
 import com.example.data.network.ApiClient
 import com.example.data.network.BackendConfig
+import com.example.data.network.BackendHealthResult
 
 class BackendNotConfiguredException :
-    IllegalStateException("Backend API URL is not configured yet. Set SUPABASE_URL, SUPABASE_ANON_KEY, and API_BASE_URL in AI Studio Secrets.")
+    IllegalStateException(
+        run {
+            val missing = BackendConfig.missingSettings()
+            if (missing.isNotEmpty()) {
+                "Missing or invalid Nhost configuration: ${missing.joinToString(", ")}. Set them in AI Studio Secrets."
+            } else {
+                "Nhost backend is not configured yet. Set NHOST_SUBDOMAIN and NHOST_REGION (or API_BASE_URL) in AI Studio Secrets."
+            }
+        },
+    )
 
 class AgroRepository {
     @Volatile
@@ -40,12 +50,48 @@ class AgroRepository {
 
     val isBackendConfigured: Boolean get() = BackendConfig.isConfigured
 
+    suspend fun checkBackendHealth(): BackendHealthResult = apiClient.probeBackendHealth()
+
     fun setSessionToken(token: String?) {
         accessToken = token
     }
 
     fun clearSession() {
         accessToken = null
+    }
+
+    private enum class AuthErrorContext {
+        SEND_OTP,
+        OTP_STATUS,
+        VERIFY_OTP,
+        REGISTER_REQUEST,
+        ADMIN_LOGIN,
+        PASSWORD_RESET,
+        LOGOUT,
+        GENERAL,
+    }
+
+    private fun extractHttpErrorMessage(http: retrofit2.HttpException): String? {
+        val raw = try { http.response()?.errorBody()?.string() } catch (_: Exception) { null }
+        if (raw.isNullOrBlank()) return null
+        return try {
+            val json = org.json.JSONObject(raw)
+            json.optString("error").takeIf { it.isNotBlank() }
+                ?: json.optString("message").takeIf { it.isNotBlank() }
+                ?: json.optString("msg").takeIf { it.isNotBlank() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun isGatewayJwtError(msg: String?): Boolean {
+        if (msg.isNullOrBlank()) return false
+        val lower = msg.lowercase()
+        return lower.contains("invalid jwt") ||
+            lower.contains("missing authorization") ||
+            lower.contains("no api key") ||
+            lower.contains("invalid api key") ||
+            lower.contains("jwt expired")
     }
 
     private suspend fun <T> guarded(block: suspend () -> T): Result<T> {
@@ -55,14 +101,11 @@ class AgroRepository {
         return try {
             Result.success(block())
         } catch (http: retrofit2.HttpException) {
-            val raw = try { http.response()?.errorBody()?.string() } catch (_: Exception) { null }
-            val parsed = raw?.let {
-                try { org.json.JSONObject(it).optString("error").takeIf { msg -> msg.isNotBlank() } }
-                catch (_: Exception) { null }
-            }
+            val parsed = extractHttpErrorMessage(http)
             val fallback = when (http.code()) {
                 401 -> "Your session expired. Please sign in again."
                 403 -> "Access denied or account is inactive."
+                404 -> "Requested resource was not found."
                 429 -> "Too many attempts. Please wait and try again."
                 502, 503, 504 -> "Backend server is temporarily unavailable or restarting. Please try again shortly."
                 else -> "Request failed (${http.code()}). Please try again."
@@ -80,26 +123,61 @@ class AgroRepository {
         }
     }
 
-    private suspend fun <T> guardedAuth(block: suspend () -> T): Result<T> {
+    private suspend fun <T> guardedAuth(
+        context: AuthErrorContext = AuthErrorContext.GENERAL,
+        block: suspend () -> T,
+    ): Result<T> {
         if (!BackendConfig.isConfigured) {
             return Result.failure(BackendNotConfiguredException())
         }
         return try {
             Result.success(block())
         } catch (http: retrofit2.HttpException) {
-            val raw = try { http.response()?.errorBody()?.string() } catch (_: Exception) { null }
-            val parsed = raw?.let {
-                try { org.json.JSONObject(it).optString("error").takeIf { msg -> msg.isNotBlank() } }
-                catch (_: Exception) { null }
+            val parsed = extractHttpErrorMessage(http)
+            val message = when (http.code()) {
+                401 -> {
+                    if (isGatewayJwtError(parsed)) {
+                        "Backend gateway rejected the request ($parsed). Verify API_BASE_URL and server authentication configuration."
+                    } else {
+                        when (context) {
+                            AuthErrorContext.VERIFY_OTP ->
+                                parsed ?: "Incorrect OTP code. Please check the 6-digit code and try again."
+                            AuthErrorContext.ADMIN_LOGIN ->
+                                parsed ?: "Invalid admin email or password."
+                            AuthErrorContext.SEND_OTP ->
+                                parsed ?: "Unable to authorize OTP request with the backend server. Check API_BASE_URL and server deployment."
+                            AuthErrorContext.OTP_STATUS ->
+                                parsed ?: "Unable to check OTP delivery status right now."
+                            AuthErrorContext.REGISTER_REQUEST ->
+                                parsed ?: "Unable to submit registration request right now. Check Nhost Functions deployment."
+                            AuthErrorContext.PASSWORD_RESET ->
+                                parsed ?: "Unable to request password reset right now."
+                            AuthErrorContext.LOGOUT, AuthErrorContext.GENERAL ->
+                                parsed ?: "Authentication request was rejected by the server (401)."
+                        }
+                    }
+                }
+                403 -> parsed ?: when (context) {
+                    AuthErrorContext.SEND_OTP, AuthErrorContext.VERIFY_OTP ->
+                        "This farmer account is pending approval or inactive. Please contact Sri Kumaran Agro Service."
+                    else -> "Access denied or account is inactive."
+                }
+                404 -> parsed ?: when (context) {
+                    AuthErrorContext.SEND_OTP, AuthErrorContext.VERIFY_OTP ->
+                        "This mobile number is not registered. Tap New Farmer Request Approval to request access."
+                    else -> "Authentication endpoint was not found. Verify NHOST_SUBDOMAIN, NHOST_REGION, and Nhost Functions deployment."
+                }
+                429 -> parsed ?: "Too many attempts. Please wait and try again."
+                502, 503, 504 -> parsed ?: when (context) {
+                    AuthErrorContext.SEND_OTP, AuthErrorContext.OTP_STATUS, AuthErrorContext.VERIFY_OTP ->
+                        "OTP service is temporarily unavailable. Please try again shortly."
+                    else -> "Authentication server is temporarily unavailable. Please try again shortly."
+                }
+                else -> parsed ?: "Request failed (${http.code()}). Please try again."
             }
-            val fallback = when (http.code()) {
-                401 -> "Invalid credentials or verification code."
-                403 -> "Access denied or account is inactive."
-                429 -> "Too many attempts. Please wait and try again."
-                502, 503, 504 -> "OTP service is temporarily unavailable. Please try again shortly."
-                else -> "Request failed (${http.code()}). Please try again."
-            }
-            Result.failure(IllegalStateException(parsed ?: fallback))
+            Result.failure(IllegalStateException(message))
+        } catch (_: java.net.SocketTimeoutException) {
+            Result.failure(IllegalStateException("Server response timed out. Please retry in a few seconds."))
         } catch (_: java.io.IOException) {
             Result.failure(IllegalStateException("Network failure. Please check your internet connection and retry."))
         } catch (err: Throwable) {
@@ -108,25 +186,27 @@ class AgroRepository {
     }
 
     // Auth & OTP
-    suspend fun sendFarmerOtp(mobile: String): Result<SendOtpResponse> = guardedAuth {
+    suspend fun sendFarmerOtp(mobile: String): Result<SendOtpResponse> = guardedAuth(AuthErrorContext.SEND_OTP) {
         service.sendFarmerOtp(SendOtpRequest(mobile))
     }
 
-    suspend fun checkFarmerOtpStatus(otpId: String): Result<com.example.data.model.OtpStatusResponse> = guardedAuth {
+    suspend fun checkFarmerOtpStatus(otpId: String): Result<com.example.data.model.OtpStatusResponse> = guardedAuth(AuthErrorContext.OTP_STATUS) {
         service.getFarmerOtpStatus(otpId.trim())
     }
 
-    suspend fun verifyFarmerOtp(mobile: String, otp: String): Result<AuthSessionResponse> = guardedAuth {
+    suspend fun verifyFarmerOtp(mobile: String, otp: String): Result<AuthSessionResponse> = guardedAuth(AuthErrorContext.VERIFY_OTP) {
         service.verifyFarmerOtp(VerifyOtpRequest(mobile, otp)).also {
             if (it.accessToken.isNotBlank()) accessToken = it.accessToken
         }
     }
 
-    suspend fun submitRegistrationRequest(req: FarmerRegistrationRequest): Result<Unit> = guardedAuth {
-        service.submitRegistrationRequest(req)
+    suspend fun submitRegistrationRequest(req: FarmerRegistrationRequest): Result<String> = guardedAuth(AuthErrorContext.REGISTER_REQUEST) {
+        val resp = service.submitRegistrationRequest(req)
+        (resp["message"] as? String)?.takeIf { it.isNotBlank() }
+            ?: "Registration request submitted. An admin will review and approve your account before OTP sign-in."
     }
 
-    suspend fun loginStaff(email: String, password: String): Result<AuthSessionResponse> = guardedAuth {
+    suspend fun loginStaff(email: String, password: String): Result<AuthSessionResponse> = guardedAuth(AuthErrorContext.ADMIN_LOGIN) {
         service.loginStaff(StaffLoginRequest(email, password)).also {
             if (it.accessToken.isNotBlank()) accessToken = it.accessToken
         }
@@ -140,7 +220,7 @@ class AgroRepository {
         }
     }
 
-    suspend fun requestAdminPasswordReset(email: String): Result<com.example.data.model.SimpleMessageResponse> = guardedAuth {
+    suspend fun requestAdminPasswordReset(email: String): Result<com.example.data.model.SimpleMessageResponse> = guardedAuth(AuthErrorContext.PASSWORD_RESET) {
         service.requestAdminPasswordReset(com.example.data.model.RequestPasswordResetBody(email))
     }
 
@@ -154,7 +234,7 @@ class AgroRepository {
         if (token.isNullOrBlank()) {
             return Result.success(com.example.data.model.SimpleMessageResponse(success = true))
         }
-        return guardedAuth {
+        return guardedAuth(AuthErrorContext.LOGOUT) {
             service.logout("Bearer $token")
         }
     }

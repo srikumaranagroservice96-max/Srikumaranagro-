@@ -36,22 +36,14 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.AdminPanelSettings
-import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PhoneAndroid
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -77,8 +69,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.unit.dp
@@ -115,25 +105,24 @@ import com.example.ui.viewmodel.MainUiState
 import kotlinx.coroutines.launch
 
 /**
- * Next-Generation Floating Frosted-Glass Login Card
- * - Opens smoothly into the role tapped on Landing (Farmer Login or Admin Login)
+ * Next-Generation Floating Frosted-Glass Farmer Login Card
+ * - Farmer OTP Login only (Admin portal lives on the separate Admin Website)
  * - Progressive 6-box luminous emerald OTP indicator (backed by real accessible text field)
  * - Gentle motion for errors (no harsh flashing)
- * - Uses existing real Supabase OTP & Admin auth (zero mock login)
+ * - Uses existing real backend OTP & MiniMoth verification (zero mock login)
  */
 @Composable
 fun AuthScreen(
     uiState: MainUiState,
-    initialAdminTab: Boolean = false,
     onToggleLanguage: () -> Unit,
     onBackToLanding: () -> Unit,
     onSendOtp: (String) -> Unit,
     onVerifyOtp: (String) -> Unit,
     onResetOtp: () -> Unit,
     onCheckOtpStatus: () -> Unit = {},
-    onStaffLogin: (String, String) -> Unit,
-    onRequestAdminPasswordReset: (String) -> Unit,
     onRequestRegistration: (name: String, mobile: String, village: String, district: String) -> Unit,
+    onClearMessages: () -> Unit = {},
+    onRetryBackendHealth: () -> Unit = {},
 ) {
     BackHandler(onBack = onBackToLanding)
 
@@ -141,14 +130,9 @@ fun AuthScreen(
     val context = LocalContext.current
     val reducedMotion = remember { isReducedMotionEnabled(context) }
 
-    var authTab by remember(initialAdminTab) { mutableIntStateOf(if (initialAdminTab) 1 else 0) }
     var mobile by remember { mutableStateOf(uiState.otpMobile) }
     var otpCode by remember { mutableStateOf("") }
-    var email by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-    var showPassword by remember { mutableStateOf(false) }
     var showRegDialog by remember { mutableStateOf(false) }
-    var showResetDialog by remember { mutableStateOf(false) }
 
     // Holographic glass-card entrance & finite incoming particle stream (stops cleanly after arrival)
     val logoAlpha = remember { Animatable(if (reducedMotion) 1f else 0f) }
@@ -354,44 +338,53 @@ fun AuthScreen(
                     )
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    // Strictly ONLY Farmer Login & Admin Login
-                    val tabColors = SegmentedButtonDefaults.colors(
-                        activeContainerColor = ForestGreen,
-                        activeContentColor = PureWhite,
-                        activeBorderColor = ForestGreen,
-                        inactiveContainerColor = Color(0xFFEAF2EC),
-                        inactiveContentColor = ForestGreenDark,
-                        inactiveBorderColor = LightInputBorder,
-                    )
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                        SegmentedButton(
-                            selected = authTab == 0,
-                            onClick = { authTab = 0 },
-                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                            colors = tabColors,
-                            icon = { Icon(Icons.Rounded.PhoneAndroid, null, Modifier.size(16.dp)) },
-                            modifier = Modifier.testTag("tab_farmer_otp"),
+                    // Farmer Login only (Admin Portal is hosted separately on the Admin Website)
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = ForestGreen,
+                        contentColor = PureWhite,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("farmer_login_header_pill"),
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(vertical = 12.dp, horizontal = 16.dp),
                         ) {
-                            Text("Farmer Login", maxLines = 1, fontWeight = FontWeight.SemiBold)
-                        }
-                        SegmentedButton(
-                            selected = authTab == 1,
-                            onClick = { authTab = 1 },
-                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                            colors = tabColors,
-                            icon = { Icon(Icons.Rounded.AdminPanelSettings, null, Modifier.size(16.dp)) },
-                            modifier = Modifier.testTag("tab_admin_login"),
-                        ) {
-                            Text("Admin Login", maxLines = 1, fontWeight = FontWeight.SemiBold)
+                            Icon(Icons.Rounded.PhoneAndroid, null, Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.size(8.dp))
+                            Text(
+                                text = "Farmer Login",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
                         }
                     }
 
                     Spacer(modifier = Modifier.height(18.dp))
 
-                    if (!uiState.isBackendConfigured) {
+                    val health = uiState.backendHealth
+                    if (!health.isConnected) {
+                        val isChecking = health.status == com.example.data.network.BackendHealthStatus.CHECKING
+                        val isErr = health.status == com.example.data.network.BackendHealthStatus.AUTHENTICATION_FAILED ||
+                            health.status == com.example.data.network.BackendHealthStatus.NETWORK_ERROR ||
+                            health.status == com.example.data.network.BackendHealthStatus.FUNCTION_NOT_DEPLOYED
                         BackendStatusBanner(
-                            title = s.backendSetupBannerTitle,
-                            body = s.backendSetupBannerBody,
+                            title = health.title,
+                            body = if (health.status == com.example.data.network.BackendHealthStatus.CONFIGURATION_MISSING &&
+                                uiState.language == AppLanguage.TAMIL &&
+                                health.missingSettings.isNotEmpty()
+                            ) {
+                                "அமைப்புகள் தேவை: ${health.missingSettings.joinToString(", ")}"
+                            } else {
+                                health.detail
+                            },
+                            isChecking = isChecking,
+                            isError = isErr,
+                            onRetry = onRetryBackendHealth,
+                            retryLabel = if (uiState.language == AppLanguage.TAMIL) "மீண்டும் முயற்சி" else "Retry Check",
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                     }
@@ -438,12 +431,14 @@ fun AuthScreen(
                         }
                     }
 
-                    AnimatedContent(targetState = authTab, label = "auth_glass_switch") { tab ->
-                        if (tab == 0) {
-                            Column {
+                    Column {
                                 OutlinedTextField(
                                     value = mobile,
-                                    onValueChange = { mobile = it.filter { c -> c.isDigit() }.take(10) },
+                                    onValueChange = {
+                                        val next = it.filter { c -> c.isDigit() }.take(10)
+                                        if (next != mobile && !uiState.errorMessage.isNullOrBlank()) onClearMessages()
+                                        mobile = next
+                                    },
                                     label = { Text(s.mobileNumber) },
                                     placeholder = { Text(s.mobileHint) },
                                     leadingIcon = { Icon(Icons.Rounded.PhoneAndroid, null, tint = ForestGreen) },
@@ -477,7 +472,11 @@ fun AuthScreen(
                                     Spacer(modifier = Modifier.height(8.dp))
                                     LuminousOtpBoxes(
                                         value = otpCode,
-                                        onValueChange = { otpCode = it.filter { c -> c.isDigit() }.take(6) },
+                                        onValueChange = {
+                                            val next = it.filter { c -> c.isDigit() }.take(6)
+                                            if (next != otpCode && !uiState.errorMessage.isNullOrBlank()) onClearMessages()
+                                            otpCode = next
+                                        },
                                         modifier = Modifier.fillMaxWidth().testTag("otp_input"),
                                     )
                                     Spacer(modifier = Modifier.height(6.dp))
@@ -570,81 +569,15 @@ fun AuthScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                                 Spacer(modifier = Modifier.height(10.dp))
-                                OutlinedBrandButton(
-                                    text = s.requestRegistration,
-                                    leadingIcon = Icons.Rounded.PersonAdd,
-                                    onClick = { showRegDialog = true },
-                                    modifier = Modifier.fillMaxWidth().testTag("request_registration_button"),
-                                )
-                            }
-                        } else {
-                            Column {
-                                OutlinedTextField(
-                                    value = email,
-                                    onValueChange = { email = it },
-                                    label = { Text("Admin Email ID") },
-                                    placeholder = { Text("Enter Admin email") },
-                                    leadingIcon = { Icon(Icons.Rounded.AdminPanelSettings, null, tint = ForestGreen) },
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = fieldColors,
-                                    modifier = Modifier.fillMaxWidth().testTag("admin_email_input"),
-                                )
-                                Spacer(modifier = Modifier.height(12.dp))
-                                OutlinedTextField(
-                                    value = password,
-                                    onValueChange = { password = it },
-                                    label = { Text(s.passwordLabel) },
-                                    placeholder = { Text("Enter password") },
-                                    leadingIcon = { Icon(Icons.Rounded.Lock, null, tint = ForestGreen) },
-                                    trailingIcon = {
-                                        IconButton(onClick = { showPassword = !showPassword }) {
-                                            Icon(
-                                                imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                                contentDescription = if (showPassword) "Hide password" else "Show password",
-                                                tint = ForestGreen,
-                                            )
-                                        }
-                                    },
-                                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = fieldColors,
-                                    modifier = Modifier.fillMaxWidth().testTag("admin_password_input"),
-                                )
-                                Row(
-                                    horizontalArrangement = Arrangement.End,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    TextButton(
-                                        onClick = { showResetDialog = true },
-                                        modifier = Modifier.testTag("admin_forgot_password_btn"),
-                                    ) {
-                                        Text("Forgot Password?", color = ForestGreen)
-                                    }
-                                }
-                                Spacer(modifier = Modifier.height(6.dp))
-                                val adminReady = email.isNotBlank() && password.isNotBlank()
-                                EmeraldPrimaryButton(
-                                    text = "Login to Admin Portal",
-                                    isLoading = uiState.isLoading,
-                                    enabled = adminReady,
-                                    showSheen = adminReady,
-                                    onClick = { onStaffLogin(email.trim(), password) },
-                                    modifier = Modifier.fillMaxWidth().testTag("admin_signin_button"),
-                                )
-                                Spacer(modifier = Modifier.height(12.dp))
-                                Text(
-                                    text = "Protected by rate limiting, account lockout, and mandatory first-login password rotation.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = SecondaryInk,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
-                        }
+                        OutlinedBrandButton(
+                            text = s.requestRegistration,
+                            leadingIcon = Icons.Rounded.PersonAdd,
+                            onClick = {
+                                onClearMessages()
+                                showRegDialog = true
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("request_registration_button"),
+                        )
                     }
                 }
             }
@@ -660,52 +593,6 @@ fun AuthScreen(
             onSubmit = { name, mob, village, district ->
                 onRequestRegistration(name, mob, village, district)
                 showRegDialog = false
-            },
-        )
-    }
-
-    if (showResetDialog) {
-        var resetEmail by remember { mutableStateOf(email) }
-        AlertDialog(
-            onDismissRequest = { showResetDialog = false },
-            containerColor = PureWhite,
-            titleContentColor = ForestGreenDark,
-            textContentColor = PrimaryInk,
-            title = { Text("Reset Admin Password", fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        "Enter your registered Admin email ID to register a secure password reset request.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = SecondaryInk,
-                    )
-                    OutlinedTextField(
-                        value = resetEmail,
-                        onValueChange = { resetEmail = it },
-                        label = { Text("Admin Email ID") },
-                        placeholder = { Text("admin@example.com") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                        singleLine = true,
-                        colors = agroLightFieldColors(),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onRequestAdminPasswordReset(resetEmail.trim())
-                        showResetDialog = false
-                    },
-                    enabled = resetEmail.contains("@"),
-                    colors = agroPrimaryButtonColors(),
-                ) {
-                    Text("Request Reset")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showResetDialog = false }) { Text("Cancel", color = ForestGreenDark) }
             },
         )
     }

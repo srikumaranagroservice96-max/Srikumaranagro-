@@ -289,7 +289,10 @@ object PdfExporter {
         val safeCode = passbook.farmerCode.ifBlank { "Account" }.replace(Regex("[^A-Za-z0-9_-]"), "_")
         val file = File(dir, "SKAS_Passbook_${safeCode}.csv")
         val sb = StringBuilder()
-        fun esc(s: String): String = if (s.any { it == ',' || it == '"' || it == '\n' }) "\"${s.replace("\"", "\"\"")}\"" else s
+        fun esc(s: String): String {
+            val safe = if (s.isNotEmpty() && s[0] in charArrayOf('=', '+', '-', '@', '\t', '\r')) "'$s" else s
+            return if (safe.any { it == ',' || it == '"' || it == '\n' }) "\"${safe.replace("\"", "\"\"")}\"" else safe
+        }
         sb.appendLine("SRI KUMARAN AGRO SERVICE,Farmer Digital Passbook Statement")
         sb.appendLine("Farmer,${esc(passbook.fullName)},Account ID,${esc(passbook.farmerCode)}")
         sb.appendLine("Mobile,${esc(passbook.mobileNumber)},Location,${esc("${passbook.village}, ${passbook.district}")}")
@@ -626,7 +629,10 @@ object ReportExporter {
             sb.append('\uFEFF') // UTF-8 BOM for Microsoft Excel compatibility
             sb.appendLine("Farmer Name,Farmer ID,Village,Approved Credit Limit,Outstanding Balance,Available Credit,Overdue Amount,Last Payment Date,Last Purchase Date,Credit Status")
             rows.forEach { r ->
-                val esc = { v: String -> "\"${v.replace("\"", "\"\"")}\"" }
+                val esc = { v: String ->
+                    val safe = if (v.isNotEmpty() && v[0] in charArrayOf('=', '+', '-', '@', '\t', '\r')) "'$v" else v
+                    "\"${safe.replace("\"", "\"\"")}\""
+                }
                 sb.appendLine(
                     listOf(
                         esc(r.farmerName), esc(r.farmerCode), esc(r.village),
@@ -710,7 +716,10 @@ object InventoryReportExporter {
         val sb = StringBuilder()
         sb.append('\uFEFF') // UTF-8 BOM for Microsoft Excel
         sb.appendLine("Item,Details,Metric 1,Metric 2,Value,Status")
-        val esc = { v: String -> "\"${v.replace("\"", "\"\"")}\"" }
+        val esc = { v: String ->
+            val safe = if (v.isNotEmpty() && v[0] in charArrayOf('=', '+', '-', '@', '\t', '\r')) "'$v" else v
+            "\"${safe.replace("\"", "\"\"")}\""
+        }
         report.rows.forEach { r ->
             sb.appendLine(listOf(esc(r.title), esc(r.subtitle), esc(r.metric1), esc(r.metric2), r.value, esc(r.status)).joinToString(","))
         }
@@ -938,7 +947,8 @@ object GstInvoiceExporter {
 
         doc.finishPage(page)
         val dir = File(context.cacheDir, "pdfs").apply { mkdirs() }
-        val file = File(dir, "SKAS_Invoice_${bill.billNumber}.pdf")
+        val safeBillNo = bill.billNumber.replace(Regex("[^A-Za-z0-9_-]"), "_")
+        val file = File(dir, "SKAS_Invoice_${safeBillNo}.pdf")
         FileOutputStream(file).use { doc.writeTo(it) }
         doc.close()
 

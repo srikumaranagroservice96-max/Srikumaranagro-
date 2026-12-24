@@ -25,6 +25,7 @@ import com.example.data.model.UserRole
 import com.example.data.preferences.AppPreferences
 import com.example.data.repository.AgroRepository
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -46,6 +47,11 @@ enum class AdminTab { OVERVIEW, POS, OFFLINE_BILLING, FARMERS, PASSBOOK, CREDIT,
 data class MainUiState(
     val language: AppLanguage = AppLanguage.ENGLISH,
     val isBackendConfigured: Boolean = false,
+    val backendHealth: com.example.data.network.BackendHealthResult = com.example.data.network.BackendHealthResult(
+        status = com.example.data.network.BackendHealthStatus.CHECKING,
+        title = com.example.data.network.BackendHealthStatus.CHECKING.displayLabel,
+        detail = "Verifying live backend connection…",
+    ),
     val entryStage: EntryStage = EntryStage.SPLASH,
     val initialAuthAdminTab: Boolean = false,
     val mustChangePassword: Boolean = false,
@@ -197,6 +203,7 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
                 val wasOffline = !_uiState.value.isOnline
                 _uiState.update { it.copy(isOnline = online) }
                 if (online && wasOffline) {
+                    refreshBackendHealth()
                     val session = _uiState.value.session
                     if (session is SessionState.StaffSignedIn && _uiState.value.offlineBillDrafts.any { it.syncStatus == "pending_sync" }) {
                         syncOfflineBillDrafts()
@@ -212,6 +219,7 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         restorePersistedSession()
+        refreshBackendHealth()
     }
 
     private fun restorePersistedSession() {
@@ -285,13 +293,30 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
     fun sendOtp(mobile: String) {
         val clean = mobile.filter { it.isDigit() }
         if (!clean.matches(Regex("^[6-9]\\d{9}$"))) {
-            _uiState.update { it.copy(errorMessage = "Enter a valid 10-digit Indian mobile number.") }
+            _uiState.update {
+                it.copy(
+                    errorMessage = "Enter a valid 10-digit Indian mobile number.",
+                    statusMessage = null,
+                )
+            }
             return
         }
+        if (_uiState.value.isLoading) return
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null, statusMessage = null) }
             repository.sendFarmerOtp(clean)
                 .onSuccess { resp ->
+                    if (!resp.success) {
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                otpSent = false,
+                                errorMessage = resp.error?.takeIf { msg -> msg.isNotBlank() }
+                                    ?: "Unable to send OTP right now. Please try again.",
+                            )
+                        }
+                        return@onSuccess
+                    }
                     _uiState.update {
                         it.copy(
                             isLoading = false,
@@ -312,7 +337,7 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
                     startOtpCountdown(resp.resendAfterSeconds)
                 }
                 .onFailure { err ->
-                    _uiState.update { it.copy(isLoading = false, errorMessage = err.message) }
+                    _uiState.update { it.copy(isLoading = false, errorMessage = err.message, statusMessage = null) }
                 }
         }
     }
@@ -361,6 +386,7 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
                 otpDeliveryStatus = null,
                 isCheckingOtpStatus = false,
                 errorMessage = null,
+                statusMessage = null,
             )
         }
     }
@@ -380,18 +406,42 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
     fun verifyOtp(otp: String) {
         val cleanOtp = otp.filter { it.isDigit() }
         if (cleanOtp.length != 6) {
-            _uiState.update { it.copy(errorMessage = "Enter the 6-digit OTP sent to your mobile.") }
+            _uiState.update {
+                it.copy(
+                    errorMessage = "Enter the 6-digit OTP sent to your mobile.",
+                    statusMessage = null,
+                )
+            }
             return
         }
+        if (_uiState.value.isLoading) return
         val mobile = _uiState.value.otpMobile
+        if (!mobile.matches(Regex("^[6-9]\\d{9}$"))) {
+            _uiState.update {
+                it.copy(
+                    otpSent = false,
+                    errorMessage = "Enter your registered 10-digit mobile number and request an OTP first.",
+                    statusMessage = null,
+                )
+            }
+            return
+        }
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            _uiState.update { it.copy(isLoading = true, errorMessage = null, statusMessage = null) }
             repository.verifyFarmerOtp(mobile, cleanOtp)
                 .onSuccess { resp ->
-                    val farmer = resp.farmer ?: Farmer(mobileNumber = mobile)
-                    if (resp.accessToken.isNotBlank()) {
-                        offlineCache.saveFarmerSession(resp.accessToken, farmer)
+                    if (resp.accessToken.isBlank() || resp.farmer == null) {
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                errorMessage = resp.error?.takeIf { msg -> msg.isNotBlank() }
+                                    ?: "Verification did not return a valid session. Please request a new OTP.",
+                            )
+                        }
+                        return@onSuccess
                     }
+                    val farmer = resp.farmer
+                    offlineCache.saveFarmerSession(resp.accessToken, farmer)
                     _uiState.update {
                         it.copy(
                             isLoading = false,
@@ -403,41 +453,59 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
                             otpDeliveryStatus = null,
                             isCheckingOtpStatus = false,
                             statusMessage = null,
+                            errorMessage = null,
                         )
                     }
                     refreshFarmerAll()
                 }
                 .onFailure { err ->
-                    _uiState.update { it.copy(isLoading = false, errorMessage = err.message) }
+                    _uiState.update { it.copy(isLoading = false, errorMessage = err.message, statusMessage = null) }
                 }
         }
     }
 
     fun submitFarmerRegistrationRequest(name: String, mobile: String, village: String, district: String) {
+        if (_uiState.value.isLoading) return
+        val cleanMobile = mobile.filter { it.isDigit() }
+        if (name.isBlank() || !cleanMobile.matches(Regex("^[6-9]\\d{9}$"))) {
+            _uiState.update {
+                it.copy(
+                    errorMessage = "Enter your full name and a valid 10-digit Indian mobile number.",
+                    statusMessage = null,
+                )
+            }
+            return
+        }
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            _uiState.update { it.copy(isLoading = true, errorMessage = null, statusMessage = null) }
             repository.submitRegistrationRequest(
-                FarmerRegistrationRequest(name.trim(), mobile.filter { it.isDigit() }, village.trim(), district.trim()),
-            ).onSuccess {
+                FarmerRegistrationRequest(name.trim(), cleanMobile, village.trim(), district.trim()),
+            ).onSuccess { serverMsg ->
                 _uiState.update {
                     it.copy(
                         isLoading = false,
-                        statusMessage = "Registration request sent to Sri Kumaran Agro Service admin.",
+                        statusMessage = serverMsg,
                     )
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(isLoading = false, errorMessage = err.message) }
+                _uiState.update { it.copy(isLoading = false, errorMessage = err.message, statusMessage = null) }
             }
         }
     }
 
     fun loginStaff(email: String, password: String) {
         if (email.isBlank() || password.isBlank()) {
-            _uiState.update { it.copy(errorMessage = "Enter your staff email and password.") }
+            _uiState.update {
+                it.copy(
+                    errorMessage = "Enter your staff email and password.",
+                    statusMessage = null,
+                )
+            }
             return
         }
+        if (_uiState.value.isLoading) return
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            _uiState.update { it.copy(isLoading = true, errorMessage = null, statusMessage = null) }
             repository.loginStaff(email.trim(), password)
                 .onSuccess { resp ->
                     val role = UserRole.fromApi(resp.role)
@@ -478,15 +546,37 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(entryStage = stage, errorMessage = null, statusMessage = null) }
     }
 
-    fun openAuth(isAdmin: Boolean) {
+    fun refreshBackendHealth() {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    backendHealth = com.example.data.network.BackendHealthResult(
+                        status = com.example.data.network.BackendHealthStatus.CHECKING,
+                        title = com.example.data.network.BackendHealthStatus.CHECKING.displayLabel,
+                        detail = "Verifying live backend connection…",
+                    ),
+                )
+            }
+            val result = repository.checkBackendHealth()
+            _uiState.update {
+                it.copy(
+                    backendHealth = result,
+                    isBackendConfigured = repository.isBackendConfigured,
+                )
+            }
+        }
+    }
+
+    fun openAuth() {
         _uiState.update {
             it.copy(
                 entryStage = EntryStage.AUTH,
-                initialAuthAdminTab = isAdmin,
+                initialAuthAdminTab = false,
                 errorMessage = null,
                 statusMessage = null,
             )
         }
+        refreshBackendHealth()
     }
 
     fun changeAdminPassword(currentPassword: String, newPassword: String) {
@@ -495,7 +585,16 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
             repository.changeStaffPassword(currentPassword, newPassword)
                 .onSuccess { resp ->
                     val role = UserRole.fromApi(resp.role)
-                    val staff = resp.staff ?: return@onSuccess
+                    val staff = resp.staff
+                    if (staff == null) {
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                errorMessage = "Password updated, but session profile was missing. Please sign in again.",
+                            )
+                        }
+                        return@onSuccess
+                    }
                     if (resp.accessToken.isNotBlank()) {
                         offlineCache.saveStaffSession(resp.accessToken, staff, role.apiValue)
                     }
@@ -558,153 +657,282 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
             MainUiState(
                 language = it.language,
                 isBackendConfigured = repository.isBackendConfigured,
+                backendHealth = it.backendHealth,
                 isOnline = networkMonitor.checkCurrentlyOnline(),
                 entryStage = if (expiredMessage != null) EntryStage.AUTH else EntryStage.LANDING,
                 session = SessionState.Unauthenticated,
                 errorMessage = expiredMessage,
             )
         }
+        refreshBackendHealth()
     }
 
     // ─── Farmer Data Refresh ─────────────────────────────────────────────────
-    fun refreshFarmerAll() {
+    @Volatile
+    private var isFarmerSilentRefreshing = false
+
+    fun refreshFarmerSilently() {
+        if (_uiState.value.session !is SessionState.FarmerSignedIn) return
+        if (!repository.isBackendConfigured || !networkMonitor.checkCurrentlyOnline()) return
+        if (_uiState.value.isLoading || isFarmerSilentRefreshing) return
+        isFarmerSilentRefreshing = true
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-            repository.loadFarmerDashboard().onSuccess { dash ->
-                _uiState.update {
-                    it.copy(
-                        session = SessionState.FarmerSignedIn(dash.farmer),
-                        latestBill = dash.latestBill,
-                        farmerAccountSummary = dash.accountSummary,
-                    )
-                }
-            }
-            repository.loadFarmerBills().onSuccess { items ->
-                _uiState.update { it.copy(bills = items) }
-            }
-            repository.loadFarmerLedger().onSuccess { items ->
-                _uiState.update { it.copy(ledgerEntries = items) }
-            }
-            repository.loadFarmerPayments().onSuccess { items ->
-                _uiState.update { it.copy(payments = items) }
-            }
-            repository.loadFarmerVisits().onSuccess { items ->
-                _uiState.update { it.copy(fieldVisits = items) }
-            }
-            repository.loadFarmerNotifications().onSuccess { items ->
-                _uiState.update { it.copy(notifications = items) }
-            }
-            repository.loadFarmerRewards().onSuccess { rw ->
-                _uiState.update { it.copy(farmerRewards = rw) }
-            }
-            repository.loadFarmerStatement().onSuccess { stmt ->
-                _uiState.update {
-                    it.copy(
-                        shopWhatsAppNumber = stmt.shopWhatsAppNumber,
-                        session = SessionState.FarmerSignedIn(stmt.farmer),
-                    )
-                }
-            }
-            repository.loadFarmerPassbook().onSuccess { pb ->
-                _uiState.update { it.copy(farmerPassbook = pb) }
-            }
-            repository.loadFarmerQrId().onSuccess { qr ->
-                _uiState.update { it.copy(farmerQrId = qr) }
-            }
-            repository.loadFarmerCertificates().onSuccess { certs ->
-                _uiState.update { it.copy(farmerCertificates = certs) }
-            }
-            repository.loadFarmerSupportConfig().onSuccess { cfg ->
-                _uiState.update {
-                    it.copy(
-                        supportConfig = cfg,
-                        shopWhatsAppNumber = cfg.whatsappSupportNumber.ifBlank { it.shopWhatsAppNumber },
-                    )
-                }
-            }
-            val activeCategory = _uiState.value.notificationCategoryFilter
-            repository.loadNotificationsPaged(1, 20, activeCategory).onSuccess { pg ->
-                val freshUnread = pg.items.filter { !it.isRead && notifiedIds.add(it.id) }
-                freshUnread.take(2).forEach { n ->
-                    com.example.util.LocalNotificationHelper.showAlert(
-                        context = getApplication(),
-                        id = n.id.hashCode(),
-                        title = n.title,
-                        body = n.message,
-                        eventType = n.eventType,
-                        notificationId = n.id,
-                        category = n.category,
-                        targetType = n.targetType.orEmpty(),
-                        targetId = n.targetId.orEmpty(),
-                        actionLabel = n.actionLabel.orEmpty(),
-                        highPriority = n.priority.equals("high", ignoreCase = true),
-                    )
-                }
-                _uiState.update {
-                    it.copy(
-                        notifications = pg.items,
-                        notificationsPage = pg.page,
-                        notificationsHasMore = pg.hasMore,
-                        unreadNotificationsCount = pg.unreadCount,
-                    )
-                }
-            }
-            repository.loadNotificationPreferences().onSuccess { prefs ->
-                _uiState.update { it.copy(notificationPrefs = prefs) }
-            }
-            repository.loadFarmerPushDevices().onSuccess { resp ->
-                _uiState.update {
-                    it.copy(
-                        registeredPushDevices = resp.items,
-                        pushFcmConfigured = resp.fcmConfigured,
-                    )
-                }
-            }
-            syncPushToken(silent = true)
-            repository.loadFarmerPaymentIntents().onSuccess { intents ->
-                _uiState.update { it.copy(paymentIntents = intents) }
-            }
-            repository.loadPwaVersion().onSuccess { pv ->
-                _uiState.update {
-                    it.copy(
-                        pushFcmConfigured = pv.fcmConfigured || it.pushFcmConfigured,
-                        appUpdateVersion = if (pv.version.isNotBlank() && pv.version != "1.0.0") pv.version else it.appUpdateVersion,
-                    )
-                }
-            }
-            // Persist encrypted offline snapshot for Farmer offline account viewing
-            val st = _uiState.value
-            val currentFarmer = (st.session as? SessionState.FarmerSignedIn)?.farmer
-            if (currentFarmer != null && st.isOnline) {
-                val nowStamp = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).format(java.util.Date())
-                offlineCache.saveFarmerSnapshot(
-                    com.example.data.model.FarmerOfflineSnapshot(
-                        accountId = currentFarmer.id,
-                        farmer = currentFarmer,
-                        bills = st.bills,
-                        payments = st.payments,
-                        passbook = st.farmerPassbook,
-                        qrId = st.farmerQrId,
-                        lastSyncedAt = nowStamp,
-                    ),
-                )
-                _uiState.update { it.copy(lastSyncedAt = nowStamp, isOfflineData = false) }
-            } else {
-                val snap = offlineCache.loadFarmerSnapshot(currentFarmer?.id)
-                if (snap != null) {
-                    _uiState.update {
-                        it.copy(
-                            bills = if (it.bills.isEmpty()) snap.bills else it.bills,
-                            payments = if (it.payments.isEmpty()) snap.payments else it.payments,
-                            farmerPassbook = if (it.farmerPassbook.farmerId.isBlank()) snap.passbook else it.farmerPassbook,
-                            farmerQrId = if (it.farmerQrId.qrToken.isBlank()) snap.qrId else it.farmerQrId,
-                            lastSyncedAt = snap.lastSyncedAt,
-                            isOfflineData = true,
-                        )
+            try {
+                val activeCategory = _uiState.value.notificationCategoryFilter
+                coroutineScope {
+                    launch {
+                        repository.loadFarmerDashboard().onSuccess { dash ->
+                            _uiState.update {
+                                it.copy(
+                                    session = SessionState.FarmerSignedIn(dash.farmer),
+                                    latestBill = dash.latestBill,
+                                    farmerAccountSummary = dash.accountSummary,
+                                    isOfflineData = false,
+                                )
+                            }
+                        }
+                    }
+                    launch {
+                        repository.loadFarmerBills().onSuccess { items ->
+                            _uiState.update { it.copy(bills = items) }
+                        }
+                    }
+                    launch {
+                        repository.loadFarmerPayments().onSuccess { items ->
+                            _uiState.update { it.copy(payments = items) }
+                        }
+                    }
+                    launch {
+                        repository.loadFarmerLedger().onSuccess { items ->
+                            _uiState.update { it.copy(ledgerEntries = items) }
+                        }
+                    }
+                    launch {
+                        repository.loadNotificationsPaged(1, 20, activeCategory).onSuccess { pg ->
+                            _uiState.update {
+                                it.copy(
+                                    notifications = pg.items,
+                                    notificationsPage = pg.page,
+                                    unreadNotificationsCount = pg.unreadCount,
+                                    notificationsHasMore = pg.hasMore,
+                                )
+                            }
+                        }
                     }
                 }
+            } finally {
+                isFarmerSilentRefreshing = false
             }
-            _uiState.update { it.copy(isLoading = false) }
+        }
+    }
+
+    fun refreshFarmerAll() {
+        viewModelScope.launch {
+            if (!repository.isBackendConfigured) {
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = "Nhost backend is not configured. Set NHOST_SUBDOMAIN and NHOST_REGION (or API_BASE_URL) in AI Studio Secrets.",
+                    )
+                }
+                return@launch
+            }
+            if (!networkMonitor.checkCurrentlyOnline()) {
+                val currentFarmer = (_uiState.value.session as? SessionState.FarmerSignedIn)?.farmer
+                val snap = offlineCache.loadFarmerSnapshot(currentFarmer?.id)
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        isOnline = false,
+                        bills = if (it.bills.isEmpty() && snap != null) snap.bills else it.bills,
+                        payments = if (it.payments.isEmpty() && snap != null) snap.payments else it.payments,
+                        farmerPassbook = if (it.farmerPassbook.farmerId.isBlank() && snap != null) snap.passbook else it.farmerPassbook,
+                        farmerQrId = if (it.farmerQrId.qrToken.isBlank() && snap != null) snap.qrId else it.farmerQrId,
+                        lastSyncedAt = snap?.lastSyncedAt ?: it.lastSyncedAt,
+                        isOfflineData = snap != null,
+                        errorMessage = "You are offline. Showing saved account data where available.",
+                    )
+                }
+                return@launch
+            }
+
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            val coreError = java.util.concurrent.atomic.AtomicReference<String?>(null)
+            try {
+                val activeCategory = _uiState.value.notificationCategoryFilter
+                coroutineScope {
+                    launch {
+                        repository.loadFarmerDashboard()
+                            .onSuccess { dash ->
+                                _uiState.update {
+                                    it.copy(
+                                        session = SessionState.FarmerSignedIn(dash.farmer),
+                                        latestBill = dash.latestBill,
+                                        farmerAccountSummary = dash.accountSummary,
+                                    )
+                                }
+                            }
+                            .onFailure { err -> coreError.compareAndSet(null, err.message) }
+                    }
+                    launch {
+                        repository.loadFarmerBills()
+                            .onSuccess { items -> _uiState.update { it.copy(bills = items) } }
+                            .onFailure { err -> coreError.compareAndSet(null, err.message) }
+                    }
+                    launch {
+                        repository.loadFarmerLedger()
+                            .onSuccess { items -> _uiState.update { it.copy(ledgerEntries = items) } }
+                            .onFailure { err -> coreError.compareAndSet(null, err.message) }
+                    }
+                    launch {
+                        repository.loadFarmerPayments()
+                            .onSuccess { items -> _uiState.update { it.copy(payments = items) } }
+                            .onFailure { err -> coreError.compareAndSet(null, err.message) }
+                    }
+                    launch {
+                        repository.loadFarmerVisits().onSuccess { items ->
+                            _uiState.update { it.copy(fieldVisits = items) }
+                        }
+                    }
+                    launch {
+                        repository.loadFarmerRewards().onSuccess { rw ->
+                            _uiState.update { it.copy(farmerRewards = rw) }
+                        }
+                    }
+                    launch {
+                        repository.loadFarmerStatement().onSuccess { stmt ->
+                            _uiState.update {
+                                it.copy(
+                                    shopWhatsAppNumber = stmt.shopWhatsAppNumber,
+                                    session = SessionState.FarmerSignedIn(stmt.farmer),
+                                )
+                            }
+                        }
+                    }
+                    launch {
+                        repository.loadFarmerPassbook().onSuccess { pb ->
+                            _uiState.update { it.copy(farmerPassbook = pb) }
+                        }
+                    }
+                    launch {
+                        repository.loadFarmerQrId().onSuccess { qr ->
+                            _uiState.update { it.copy(farmerQrId = qr) }
+                        }
+                    }
+                    launch {
+                        repository.loadFarmerCertificates().onSuccess { certs ->
+                            _uiState.update { it.copy(farmerCertificates = certs) }
+                        }
+                    }
+                    launch {
+                        repository.loadFarmerSupportConfig().onSuccess { cfg ->
+                            _uiState.update {
+                                it.copy(
+                                    supportConfig = cfg,
+                                    shopWhatsAppNumber = cfg.whatsappSupportNumber.ifBlank { it.shopWhatsAppNumber },
+                                )
+                            }
+                        }
+                    }
+                    launch {
+                        repository.loadNotificationsPaged(1, 20, activeCategory).onSuccess { pg ->
+                            val freshUnread = pg.items.filter { !it.isRead && notifiedIds.add(it.id) }
+                            freshUnread.take(2).forEach { n ->
+                                com.example.util.LocalNotificationHelper.showAlert(
+                                    context = getApplication(),
+                                    id = n.id.hashCode(),
+                                    title = n.title,
+                                    body = n.message,
+                                    eventType = n.eventType,
+                                    notificationId = n.id,
+                                    category = n.category,
+                                    targetType = n.targetType.orEmpty(),
+                                    targetId = n.targetId.orEmpty(),
+                                    actionLabel = n.actionLabel.orEmpty(),
+                                    highPriority = n.priority.equals("high", ignoreCase = true),
+                                )
+                            }
+                            _uiState.update {
+                                it.copy(
+                                    notifications = pg.items,
+                                    notificationsPage = pg.page,
+                                    notificationsHasMore = pg.hasMore,
+                                    unreadNotificationsCount = pg.unreadCount,
+                                )
+                            }
+                        }
+                    }
+                    launch {
+                        repository.loadNotificationPreferences().onSuccess { prefs ->
+                            _uiState.update { it.copy(notificationPrefs = prefs) }
+                        }
+                    }
+                    launch {
+                        repository.loadFarmerPushDevices().onSuccess { resp ->
+                            _uiState.update {
+                                it.copy(
+                                    registeredPushDevices = resp.items,
+                                    pushFcmConfigured = resp.fcmConfigured,
+                                )
+                            }
+                        }
+                    }
+                    launch {
+                        repository.loadFarmerPaymentIntents().onSuccess { intents ->
+                            _uiState.update { it.copy(paymentIntents = intents) }
+                        }
+                    }
+                    launch {
+                        repository.loadPwaVersion().onSuccess { pv ->
+                            _uiState.update {
+                                it.copy(
+                                    pushFcmConfigured = pv.fcmConfigured || it.pushFcmConfigured,
+                                    appUpdateVersion = if (pv.version.isNotBlank() && pv.version != "1.0.0") pv.version else it.appUpdateVersion,
+                                )
+                            }
+                        }
+                    }
+                }
+                syncPushToken(silent = true)
+
+                val st = _uiState.value
+                val currentFarmer = (st.session as? SessionState.FarmerSignedIn)?.farmer
+                val errMsg = coreError.get()
+                if (currentFarmer != null && errMsg == null) {
+                    val nowStamp = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).format(java.util.Date())
+                    offlineCache.saveFarmerSnapshot(
+                        com.example.data.model.FarmerOfflineSnapshot(
+                            accountId = currentFarmer.id,
+                            farmer = currentFarmer,
+                            bills = st.bills,
+                            payments = st.payments,
+                            passbook = st.farmerPassbook,
+                            qrId = st.farmerQrId,
+                            lastSyncedAt = nowStamp,
+                        ),
+                    )
+                    _uiState.update { it.copy(lastSyncedAt = nowStamp, isOfflineData = false) }
+                } else {
+                    val snap = offlineCache.loadFarmerSnapshot(currentFarmer?.id)
+                    if (snap != null) {
+                        _uiState.update {
+                            it.copy(
+                                bills = if (it.bills.isEmpty()) snap.bills else it.bills,
+                                payments = if (it.payments.isEmpty()) snap.payments else it.payments,
+                                farmerPassbook = if (it.farmerPassbook.farmerId.isBlank()) snap.passbook else it.farmerPassbook,
+                                farmerQrId = if (it.farmerQrId.qrToken.isBlank()) snap.qrId else it.farmerQrId,
+                                lastSyncedAt = snap.lastSyncedAt,
+                                isOfflineData = true,
+                            )
+                        }
+                    }
+                    if (!errMsg.isNullOrBlank()) {
+                        _uiState.update { it.copy(errorMessage = errMsg) }
+                    }
+                }
+            } finally {
+                _uiState.update { it.copy(isLoading = false) }
+            }
         }
     }
 
@@ -718,6 +946,7 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
         preferredDate: String,
         onSuccess: () -> Unit,
     ) {
+        if (_uiState.value.isLoading) return
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             repository.createFieldVisit(
@@ -749,85 +978,131 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshAdminAll() {
         val role = (_uiState.value.session as? SessionState.StaffSignedIn)?.role ?: return
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-            if (role == UserRole.MASTER_ADMIN || role == UserRole.BILLING_STAFF) {
-                repository.loadFarmers().onSuccess { list -> _uiState.update { it.copy(adminFarmers = list) } }
-                repository.loadProducts().onSuccess { list -> _uiState.update { it.copy(adminProducts = list) } }
-                val waState = _uiState.value
-                repository.loadWhatsAppMessages(waState.whatsAppTypeFilter, waState.whatsAppStatusFilter)
-                    .onSuccess { list -> _uiState.update { it.copy(whatsappMessages = list) } }
-                repository.loadWhatsAppOverview()
-                    .onSuccess { ov -> _uiState.update { it.copy(whatsAppOverview = ov) } }
-                repository.loadWhatsAppTemplates()
-                    .onSuccess { tpls -> _uiState.update { it.copy(whatsAppTemplates = tpls) } }
-                repository.loadReminderSettings().onSuccess { cfg -> _uiState.update { it.copy(reminderSettings = cfg) } }
-                repository.loadCreditOverrides().onSuccess { list -> _uiState.update { it.copy(creditOverrides = list) } }
-                repository.loadOverdueBills().onSuccess { list -> _uiState.update { it.copy(overdueBills = list) } }
-                repository.loadBusinessReport().onSuccess { r -> _uiState.update { it.copy(businessReport = r) } }
-                repository.loadCreditReport().onSuccess { list -> _uiState.update { it.copy(creditReport = list) } }
-                repository.loadBusinessSettings().onSuccess { cfg -> _uiState.update { it.copy(businessSettings = cfg) } }
-                val today = todayIsoDate()
-                repository.loadCashBookSummary(today).onSuccess { cb -> _uiState.update { it.copy(cashBookSummary = cb, shopClosingSummary = cb) } }
-                repository.loadAccountingReport(com.example.data.model.AccountingReportType.DAILY_SALES.apiValue, today, today)
-                    .onSuccess { r -> _uiState.update { it.copy(activeAccountingReport = r) } }
-                repository.loadAdminLoyaltyDashboard()
-                    .onSuccess { l -> _uiState.update { it.copy(adminLoyaltyDashboard = l) } }
-            }
-            if (role == UserRole.COLLECTION_STAFF || role == UserRole.MASTER_ADMIN) {
-                repository.loadCollectorDashboard().onSuccess { d -> _uiState.update { it.copy(collectorDashboard = d) } }
-                repository.loadOverdueBills().onSuccess { list -> _uiState.update { it.copy(overdueBills = list) } }
-            }
-            if (role == UserRole.MASTER_ADMIN || role == UserRole.STOCK_MANAGER || role == UserRole.BILLING_STAFF) {
-                repository.loadInventoryDashboard().onSuccess { d -> _uiState.update { it.copy(inventoryDashboard = d) } }
-                repository.loadInventoryProducts().onSuccess { list -> _uiState.update { it.copy(inventoryProducts = list, adminProducts = list) } }
-                repository.loadProductBatches().onSuccess { list -> _uiState.update { it.copy(productBatches = list) } }
-                repository.loadLowStockAlerts().onSuccess { list -> _uiState.update { it.copy(lowStockAlerts = list) } }
-                repository.loadStockMovements().onSuccess { list -> _uiState.update { it.copy(stockMovements = list) } }
-            }
-            if (role == UserRole.MASTER_ADMIN || role == UserRole.STOCK_MANAGER) {
-                repository.loadSuppliers().onSuccess { list -> _uiState.update { it.copy(suppliers = list) } }
-                repository.loadPurchaseEntries().onSuccess { list -> _uiState.update { it.copy(purchaseEntries = list) } }
-                repository.loadStockReport(com.example.data.model.StockReportType.CURRENT_STOCK.apiValue)
-                    .onSuccess { r -> _uiState.update { it.copy(activeStockReport = r) } }
-            }
-            if (role == UserRole.MASTER_ADMIN || role == UserRole.BRANCH_MANAGER) {
-                val st = _uiState.value
-                repository.loadMasterDashboard(st.masterRange, st.masterCustomFrom.ifBlank { null }, st.masterCustomTo.ifBlank { null }, st.selectedBranchId)
-                    .onSuccess { d -> _uiState.update { it.copy(masterDashboard = d) } }
-                repository.loadMasterStaff()
-                    .onSuccess { list -> _uiState.update { it.copy(adminStaff = list) } }
-                repository.loadStaffPerformance(st.masterRange, st.masterCustomFrom.ifBlank { null }, st.masterCustomTo.ifBlank { null }, st.selectedBranchId)
-                    .onSuccess { p -> _uiState.update { it.copy(staffPerformance = p) } }
-                repository.loadBranches()
-                    .onSuccess { list -> _uiState.update { it.copy(branches = list) } }
-                repository.loadMasterSettings()
-                    .onSuccess { cfg -> _uiState.update { it.copy(masterSettings = cfg) } }
-                repository.loadAdminPhase9Overview()
-                    .onSuccess { p9 -> _uiState.update { it.copy(adminPhase9Overview = p9) } }
-                repository.loadAdminNotificationsOverview()
-                    .onSuccess { ov -> _uiState.update { it.copy(adminNotificationsOverview = ov) } }
-                repository.loadNotificationDeliveryLogs(_uiState.value.adminNotificationLogFilter)
-                    .onSuccess { logs -> _uiState.update { it.copy(adminNotificationLogs = logs) } }
-            }
-            if (role == UserRole.MASTER_ADMIN || role == UserRole.BRANCH_MANAGER || role == UserRole.COLLECTION_STAFF) {
-                repository.loadCreditCollectionDashboard()
-                    .onSuccess { cc -> _uiState.update { it.copy(creditCollectionDashboard = cc) } }
-            }
-            if (role == UserRole.MASTER_ADMIN || role == UserRole.BRANCH_MANAGER || role == UserRole.BILLING_STAFF) {
-                repository.loadOfflineCatalog().onSuccess { cat ->
-                    offlineCache.saveOfflineCatalog(cat.items, cat.snapshotAt)
-                    _uiState.update { it.copy(offlineCatalog = cat.items, offlineCatalogSnapshotAt = cat.snapshotAt) }
+            if (!repository.isBackendConfigured) {
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = "Nhost backend is not configured. Set NHOST_SUBDOMAIN and NHOST_REGION (or API_BASE_URL) in AI Studio Secrets.",
+                    )
                 }
+                return@launch
             }
-            if (role == UserRole.MASTER_ADMIN) {
-                repository.loadProfitReport().onSuccess { p -> _uiState.update { it.copy(profitReport = p) } }
-                repository.loadAuditLogs(1).onSuccess { a -> _uiState.update { it.copy(auditLogPage = a) } }
-                repository.loadBackupHistory().onSuccess { b -> _uiState.update { it.copy(backupHistory = b) } }
+            if (!networkMonitor.checkCurrentlyOnline()) {
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        isOnline = false,
+                        errorMessage = "You are offline. Offline billing drafts remain queued safely.",
+                    )
+                }
+                return@launch
             }
-            if (role != UserRole.STOCK_MANAGER) {
-                repository.loadAdminVisits().onSuccess { list -> _uiState.update { it.copy(adminVisits = list) } }
+
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            val coreError = java.util.concurrent.atomic.AtomicReference<String?>(null)
+            try {
+                val st = _uiState.value
+                val today = todayIsoDate()
+                coroutineScope {
+                    if (role == UserRole.MASTER_ADMIN || role == UserRole.BRANCH_MANAGER || role == UserRole.BILLING_STAFF || role == UserRole.COLLECTION_STAFF) {
+                        launch {
+                            repository.loadFarmers()
+                                .onSuccess { list -> _uiState.update { it.copy(adminFarmers = list) } }
+                                .onFailure { err -> coreError.compareAndSet(null, err.message) }
+                        }
+                    }
+                    if (role == UserRole.MASTER_ADMIN || role == UserRole.BRANCH_MANAGER) {
+                        launch {
+                            repository.loadProducts().onSuccess { list -> _uiState.update { it.copy(adminProducts = list) } }
+                        }
+                    }
+                    if (role == UserRole.MASTER_ADMIN || role == UserRole.BRANCH_MANAGER || role == UserRole.BILLING_STAFF) {
+                        launch {
+                            repository.loadWhatsAppMessages(st.whatsAppTypeFilter, st.whatsAppStatusFilter)
+                                .onSuccess { list -> _uiState.update { it.copy(whatsappMessages = list) } }
+                        }
+                        launch {
+                            repository.loadWhatsAppOverview().onSuccess { ov -> _uiState.update { it.copy(whatsAppOverview = ov) } }
+                        }
+                        launch {
+                            repository.loadWhatsAppTemplates().onSuccess { tpls -> _uiState.update { it.copy(whatsAppTemplates = tpls) } }
+                        }
+                        launch {
+                            repository.loadOfflineCatalog().onSuccess { cat ->
+                                offlineCache.saveOfflineCatalog(cat.items, cat.snapshotAt)
+                                _uiState.update { it.copy(offlineCatalog = cat.items, offlineCatalogSnapshotAt = cat.snapshotAt) }
+                            }
+                        }
+                    }
+                    if (role == UserRole.MASTER_ADMIN || role == UserRole.BILLING_STAFF) {
+                        launch { repository.loadReminderSettings().onSuccess { cfg -> _uiState.update { it.copy(reminderSettings = cfg) } } }
+                        launch { repository.loadCreditOverrides().onSuccess { list -> _uiState.update { it.copy(creditOverrides = list) } } }
+                        launch { repository.loadBusinessReport().onSuccess { r -> _uiState.update { it.copy(businessReport = r) } } }
+                        launch { repository.loadCreditReport().onSuccess { list -> _uiState.update { it.copy(creditReport = list) } } }
+                        launch { repository.loadBusinessSettings().onSuccess { cfg -> _uiState.update { it.copy(businessSettings = cfg) } } }
+                        launch { repository.loadCashBookSummary(today).onSuccess { cb -> _uiState.update { it.copy(cashBookSummary = cb, shopClosingSummary = cb) } } }
+                        launch {
+                            repository.loadAccountingReport(com.example.data.model.AccountingReportType.DAILY_SALES.apiValue, today, today)
+                                .onSuccess { r -> _uiState.update { it.copy(activeAccountingReport = r) } }
+                        }
+                        launch { repository.loadAdminLoyaltyDashboard().onSuccess { l -> _uiState.update { it.copy(adminLoyaltyDashboard = l) } } }
+                    }
+                    if (role == UserRole.MASTER_ADMIN || role == UserRole.BILLING_STAFF || role == UserRole.COLLECTION_STAFF) {
+                        launch { repository.loadOverdueBills().onSuccess { list -> _uiState.update { it.copy(overdueBills = list) } } }
+                    }
+                    if (role == UserRole.COLLECTION_STAFF || role == UserRole.MASTER_ADMIN) {
+                        launch { repository.loadCollectorDashboard().onSuccess { d -> _uiState.update { it.copy(collectorDashboard = d) } } }
+                    }
+                    if (role == UserRole.MASTER_ADMIN || role == UserRole.STOCK_MANAGER || role == UserRole.BILLING_STAFF) {
+                        launch { repository.loadInventoryDashboard().onSuccess { d -> _uiState.update { it.copy(inventoryDashboard = d) } } }
+                        launch { repository.loadInventoryProducts().onSuccess { list -> _uiState.update { it.copy(inventoryProducts = list, adminProducts = list) } } }
+                        launch { repository.loadProductBatches().onSuccess { list -> _uiState.update { it.copy(productBatches = list) } } }
+                        launch { repository.loadLowStockAlerts().onSuccess { list -> _uiState.update { it.copy(lowStockAlerts = list) } } }
+                        launch { repository.loadStockMovements().onSuccess { list -> _uiState.update { it.copy(stockMovements = list) } } }
+                    }
+                    if (role == UserRole.MASTER_ADMIN || role == UserRole.STOCK_MANAGER) {
+                        launch { repository.loadSuppliers().onSuccess { list -> _uiState.update { it.copy(suppliers = list) } } }
+                        launch { repository.loadPurchaseEntries().onSuccess { list -> _uiState.update { it.copy(purchaseEntries = list) } } }
+                        launch {
+                            repository.loadStockReport(com.example.data.model.StockReportType.CURRENT_STOCK.apiValue)
+                                .onSuccess { r -> _uiState.update { it.copy(activeStockReport = r) } }
+                        }
+                    }
+                    if (role == UserRole.MASTER_ADMIN || role == UserRole.BRANCH_MANAGER) {
+                        launch {
+                            repository.loadMasterDashboard(st.masterRange, st.masterCustomFrom.ifBlank { null }, st.masterCustomTo.ifBlank { null }, st.selectedBranchId)
+                                .onSuccess { d -> _uiState.update { it.copy(masterDashboard = d) } }
+                                .onFailure { err -> coreError.compareAndSet(null, err.message) }
+                        }
+                        launch { repository.loadMasterStaff().onSuccess { list -> _uiState.update { it.copy(adminStaff = list) } } }
+                        launch {
+                            repository.loadStaffPerformance(st.masterRange, st.masterCustomFrom.ifBlank { null }, st.masterCustomTo.ifBlank { null }, st.selectedBranchId)
+                                .onSuccess { p -> _uiState.update { it.copy(staffPerformance = p) } }
+                        }
+                        launch { repository.loadBranches().onSuccess { list -> _uiState.update { it.copy(branches = list) } } }
+                        launch { repository.loadMasterSettings().onSuccess { cfg -> _uiState.update { it.copy(masterSettings = cfg) } } }
+                        launch { repository.loadAdminPhase9Overview().onSuccess { p9 -> _uiState.update { it.copy(adminPhase9Overview = p9) } } }
+                        launch { repository.loadAdminNotificationsOverview().onSuccess { ov -> _uiState.update { it.copy(adminNotificationsOverview = ov) } } }
+                        launch { repository.loadNotificationDeliveryLogs(st.adminNotificationLogFilter).onSuccess { logs -> _uiState.update { it.copy(adminNotificationLogs = logs) } } }
+                    }
+                    if (role == UserRole.MASTER_ADMIN || role == UserRole.BRANCH_MANAGER || role == UserRole.COLLECTION_STAFF) {
+                        launch { repository.loadCreditCollectionDashboard().onSuccess { cc -> _uiState.update { it.copy(creditCollectionDashboard = cc) } } }
+                    }
+                    if (role == UserRole.MASTER_ADMIN) {
+                        launch { repository.loadProfitReport().onSuccess { p -> _uiState.update { it.copy(profitReport = p) } } }
+                        launch { repository.loadAuditLogs(1).onSuccess { a -> _uiState.update { it.copy(auditLogPage = a) } } }
+                        launch { repository.loadBackupHistory().onSuccess { b -> _uiState.update { it.copy(backupHistory = b) } } }
+                    }
+                    if (role != UserRole.STOCK_MANAGER) {
+                        launch { repository.loadAdminVisits().onSuccess { list -> _uiState.update { it.copy(adminVisits = list) } } }
+                    }
+                }
+                coreError.get()?.let { msg ->
+                    _uiState.update { it.copy(errorMessage = msg) }
+                }
+            } finally {
+                _uiState.update { it.copy(isLoading = false) }
             }
-            _uiState.update { it.copy(isLoading = false) }
         }
     }
 
@@ -904,6 +1179,7 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
         notes: String,
         onSuccess: () -> Unit,
     ) {
+        if (_uiState.value.isLoading) return
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             repository.createBill(CreateBillRequest(farmerId, items, amountPaid, paymentMode, notes))
@@ -926,9 +1202,15 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun recordPayment(request: RecordPaymentRequest, onSuccess: () -> Unit) {
+        if (_uiState.value.isLoading) return
+        val safeReq = if (request.idempotencyKey.isBlank()) {
+            request.copy(idempotencyKey = java.util.UUID.randomUUID().toString())
+        } else {
+            request
+        }
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-            repository.recordPayment(request)
+            repository.recordPayment(safeReq)
                 .onSuccess { payment ->
                     _uiState.update {
                         it.copy(
@@ -1466,6 +1748,7 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
         request: com.example.data.model.PosBillRequest,
         onSuccess: (com.example.data.model.PosBillReceipt) -> Unit,
     ) {
+        if (_uiState.value.isLoading) return
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             repository.createPosBill(request)
@@ -2338,7 +2621,7 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
         if (capability == com.example.push.PushTokenManager.PushCapability.CONFIG_MISSING) {
             _uiState.update {
                 it.copy(
-                    pushDeviceStatus = "FCM setup pending (add google-services.json and Render FCM credentials).",
+                    pushDeviceStatus = "FCM setup pending (add google-services.json and server FCM variables).",
                     statusMessage = if (!silent) "In-app notifications active. Add google-services.json for background push." else it.statusMessage,
                 )
             }
@@ -2372,7 +2655,7 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
                             pushDeviceStatus = if (_uiState.value.pushFcmConfigured || devices?.fcmConfigured == true) {
                                 "Push registered & live"
                             } else {
-                                "Device registered (awaiting Render FCM credentials)"
+                                "Device registered (awaiting server FCM variables)"
                             },
                             registeredPushDevices = devices?.items ?: it.registeredPushDevices,
                             pushFcmConfigured = devices?.fcmConfigured ?: it.pushFcmConfigured,
@@ -2585,6 +2868,7 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(errorMessage = "Enter a valid amount greater than ₹0.") }
             return
         }
+        if (_uiState.value.isLoading) return
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             repository.createFarmerPaymentIntent(

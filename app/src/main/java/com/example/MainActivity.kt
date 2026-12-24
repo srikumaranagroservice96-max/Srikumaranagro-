@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -101,6 +102,30 @@ class MainActivity : ComponentActivity() {
             val uiState by vm.uiState.collectAsStateWithLifecycle()
             val activeNotifIntent by pendingNotificationIntent
 
+            val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+            androidx.compose.runtime.DisposableEffect(lifecycleOwner, uiState.session) {
+                val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                    if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME &&
+                        uiState.session is SessionState.FarmerSignedIn
+                    ) {
+                        vm.refreshFarmerSilently()
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(obs)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+            }
+
+            androidx.compose.runtime.LaunchedEffect(uiState.session) {
+                if (uiState.session is SessionState.FarmerSignedIn) {
+                    while (true) {
+                        kotlinx.coroutines.delay(30_000L)
+                        if (lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+                            vm.refreshFarmerSilently()
+                        }
+                    }
+                }
+            }
+
             androidx.compose.runtime.LaunchedEffect(activeNotifIntent, uiState.session) {
                 val targetIntent = activeNotifIntent ?: return@LaunchedEffect
                 if (uiState.session is SessionState.FarmerSignedIn) {
@@ -140,22 +165,20 @@ class MainActivity : ComponentActivity() {
                                 EntryStage.LANDING -> LandingScreen(
                                     language = uiState.language,
                                     onToggleLanguage = vm::toggleLanguage,
-                                    onFarmerLogin = { vm.openAuth(isAdmin = false) },
-                                    onAdminLogin = { vm.openAuth(isAdmin = true) },
+                                    onFarmerLogin = { vm.openAuth() },
                                 )
 
                                 EntryStage.AUTH -> AuthScreen(
                                     uiState = uiState,
-                                    initialAdminTab = uiState.initialAuthAdminTab,
                                     onToggleLanguage = vm::toggleLanguage,
                                     onBackToLanding = { vm.setEntryStage(EntryStage.LANDING) },
                                     onSendOtp = vm::sendOtp,
                                     onVerifyOtp = vm::verifyOtp,
                                     onResetOtp = vm::resetOtpStep,
                                     onCheckOtpStatus = vm::checkOtpStatus,
-                                    onStaffLogin = vm::loginStaff,
-                                    onRequestAdminPasswordReset = vm::requestAdminPasswordReset,
                                     onRequestRegistration = vm::submitFarmerRegistrationRequest,
+                                    onClearMessages = vm::clearMessages,
+                                    onRetryBackendHealth = vm::refreshBackendHealth,
                                 )
                             }
                         }
@@ -274,6 +297,7 @@ class MainActivity : ComponentActivity() {
                                 onOpenQrId = { vm.setFarmerOverlay(FarmerOverlay.QR_ID) },
                                 onOpenCertificates = { vm.setFarmerOverlay(FarmerOverlay.CERTIFICATES) },
                                 onOpenNotifications = { vm.setFarmerOverlay(FarmerOverlay.NOTIFICATIONS) },
+                                onClearMessages = vm::clearMessages,
                                 onSignOut = vm::signOut,
                             )
                         }
@@ -449,6 +473,7 @@ private fun FarmerShell(
     onOpenQrId: () -> Unit,
     onOpenCertificates: () -> Unit,
     onOpenNotifications: () -> Unit,
+    onClearMessages: () -> Unit,
     onSignOut: () -> Unit,
 ) {
     val s = stringsFor(uiState.language)
@@ -520,14 +545,17 @@ private fun FarmerShell(
                         )
                     }
                 }
-                Box(modifier = Modifier.weight(1f)) {
-                    FarmerTabContent(
-                        farmer, uiState, onSelectTab, onToggleLanguage, onRefresh, onSelectBill,
-                        onFetchBillVerifyCode, onVerifyBillCode, onSubmitVisit, onSubmitPaymentIntent,
-                        onToggleWhatsAppConsent, onOpenRewards, onOpenPassbook, onOpenQrId,
-                        onOpenCertificates, onOpenNotifications, { showMoreMenu = true },
-                        openWhatsAppSupport, onSignOut,
-                    )
+                androidx.compose.foundation.layout.Column(modifier = Modifier.weight(1f)) {
+                    FarmerStatusStrip(uiState = uiState, onRefresh = onRefresh, onDismiss = onClearMessages)
+                    Box(modifier = Modifier.weight(1f)) {
+                        FarmerTabContent(
+                            farmer, uiState, onSelectTab, onToggleLanguage, onRefresh, onSelectBill,
+                            onFetchBillVerifyCode, onVerifyBillCode, onSubmitVisit, onSubmitPaymentIntent,
+                            onToggleWhatsAppConsent, onOpenRewards, onOpenPassbook, onOpenQrId,
+                            onOpenCertificates, onOpenNotifications, { showMoreMenu = true },
+                            openWhatsAppSupport, onSignOut,
+                        )
+                    }
                 }
             }
         } else {
@@ -564,19 +592,74 @@ private fun FarmerShell(
                     }
                 },
             ) { innerPadding ->
-                Box(
+                androidx.compose.foundation.layout.Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding),
                 ) {
-                    FarmerTabContent(
-                        farmer, uiState, onSelectTab, onToggleLanguage, onRefresh, onSelectBill,
-                        onFetchBillVerifyCode, onVerifyBillCode, onSubmitVisit, onSubmitPaymentIntent,
-                        onToggleWhatsAppConsent, onOpenRewards, onOpenPassbook, onOpenQrId,
-                        onOpenCertificates, onOpenNotifications, { showMoreMenu = true },
-                        openWhatsAppSupport, onSignOut,
-                    )
+                    FarmerStatusStrip(uiState = uiState, onRefresh = onRefresh, onDismiss = onClearMessages)
+                    Box(modifier = Modifier.weight(1f)) {
+                        FarmerTabContent(
+                            farmer, uiState, onSelectTab, onToggleLanguage, onRefresh, onSelectBill,
+                            onFetchBillVerifyCode, onVerifyBillCode, onSubmitVisit, onSubmitPaymentIntent,
+                            onToggleWhatsAppConsent, onOpenRewards, onOpenPassbook, onOpenQrId,
+                            onOpenCertificates, onOpenNotifications, { showMoreMenu = true },
+                            openWhatsAppSupport, onSignOut,
+                        )
+                    }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FarmerStatusStrip(
+    uiState: MainUiState,
+    onRefresh: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    if (uiState.isLoading) {
+        androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+    }
+    if (!uiState.statusMessage.isNullOrBlank()) {
+        androidx.compose.material3.Surface(
+            color = SoftMintContainer,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    text = uiState.statusMessage,
+                    color = ForestGreen,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f),
+                )
+                androidx.compose.material3.TextButton(onClick = onDismiss) { Text("OK") }
+            }
+        }
+    }
+    if (!uiState.errorMessage.isNullOrBlank()) {
+        androidx.compose.material3.Surface(
+            color = MaterialTheme.colorScheme.errorContainer,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    text = uiState.errorMessage,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f),
+                )
+                androidx.compose.material3.TextButton(onClick = onRefresh) { Text("Retry") }
+                androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Close") }
             }
         }
     }

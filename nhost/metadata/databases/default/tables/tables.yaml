@@ -1,0 +1,183 @@
+# Sri Kumaran Agro Service — Hasura Table Tracking & Zero-Trust RBAC Permissions
+#
+# SECURITY MODEL:
+# - Anonymous / public role has ZERO permissions on every table.
+# - Farmers can NEVER mutate financial balances, bills, payments, or ledger rows directly.
+# - All writes, MiniMoth OTP auth, accounting RPCs, PDF generation, WhatsApp sends, and
+#   push campaigns run server-side inside Nhost Functions using HASURA_GRAPHQL_ADMIN_SECRET.
+# - Authenticated farmers can optionally subscribe via Hasura Realtime to their own rows ONLY.
+
+- table:
+    name: farmers
+    schema: public
+  select_permissions:
+    - role: farmer
+      permission:
+        columns:
+          - id
+          - farmer_code
+          - full_name
+          - mobile_number
+          - village
+          - district
+          - address
+          - credit_limit
+          - outstanding_balance
+          - total_purchases
+          - total_paid
+          - loyalty_points
+          - language
+          - approval_status
+          - is_active
+          - whatsapp_opt_in
+          - referral_code
+          - updated_at
+        filter:
+          nhost_user_id:
+            _eq: X-Hasura-User-Id
+        allow_aggregations: false
+    - role: master_admin
+      permission:
+        columns: "*"
+        filter: {}
+        allow_aggregations: true
+
+- table:
+    name: bills
+    schema: public
+  select_permissions:
+    - role: farmer
+      permission:
+        columns: "*"
+        filter:
+          farmer_id:
+            _eq: X-Hasura-Farmer-Id
+        allow_aggregations: false
+    - role: master_admin
+      permission:
+        columns: "*"
+        filter: {}
+        allow_aggregations: true
+
+- table:
+    name: payments
+    schema: public
+  select_permissions:
+    - role: farmer
+      permission:
+        columns: "*"
+        filter:
+          farmer_id:
+            _eq: X-Hasura-Farmer-Id
+        allow_aggregations: false
+    - role: master_admin
+      permission:
+        columns: "*"
+        filter: {}
+        allow_aggregations: true
+
+- table:
+    name: account_ledger
+    schema: public
+  select_permissions:
+    - role: farmer
+      permission:
+        columns: "*"
+        filter:
+          farmer_id:
+            _eq: X-Hasura-Farmer-Id
+        allow_aggregations: false
+    - role: master_admin
+      permission:
+        columns: "*"
+        filter: {}
+        allow_aggregations: true
+
+- table:
+    name: notifications
+    schema: public
+  select_permissions:
+    - role: farmer
+      permission:
+        columns: "*"
+        filter:
+          farmer_id:
+            _eq: X-Hasura-Farmer-Id
+        allow_aggregations: false
+    - role: master_admin
+      permission:
+        columns: "*"
+        filter: {}
+        allow_aggregations: true
+
+- table:
+    name: field_visit_requests
+    schema: public
+  select_permissions:
+    - role: farmer
+      permission:
+        columns: "*"
+        filter:
+          farmer_id:
+            _eq: X-Hasura-Farmer-Id
+        allow_aggregations: false
+    - role: master_admin
+      permission:
+        columns: "*"
+        filter: {}
+        allow_aggregations: true
+
+# Server-only / internal accounting, auth, OTP, webhook, and audit tables
+# (tracked for server-side Hasura GraphQL access via admin secret ONLY — zero client permissions)
+- table: { name: branches, schema: public }
+- table: { name: staff_users, schema: public }
+- table: { name: admin_password_resets, schema: public }
+- table: { name: farmer_auth_identities, schema: public }
+- table: { name: otp_challenges, schema: public }
+- table: { name: suppliers, schema: public }
+- table: { name: products, schema: public }
+- table: { name: product_batches, schema: public }
+- table: { name: stock_movements, schema: public }
+- table: { name: stock_audit_logs, schema: public }
+- table: { name: purchase_entries, schema: public }
+- table: { name: purchase_entry_items, schema: public }
+- table: { name: supplier_ledgers, schema: public }
+- table: { name: supplier_payments, schema: public }
+- table: { name: shop_inventory_settings, schema: public }
+- table: { name: bill_items, schema: public }
+- table: { name: payment_allocations, schema: public }
+- table: { name: payment_intents, schema: public }
+- table: { name: credit_notes, schema: public }
+- table: { name: credit_override_requests, schema: public }
+- table: { name: account_correction_requests, schema: public }
+- table: { name: cash_book_entries, schema: public }
+- table: { name: daily_shop_closings, schema: public }
+- table: { name: offline_bill_sync_queue, schema: public }
+- table: { name: payment_reminder_settings, schema: public }
+- table: { name: credit_reminder_stage_configs, schema: public }
+- table: { name: credit_reminder_schedules, schema: public }
+- table: { name: credit_reminder_execution_logs, schema: public }
+- table: { name: field_visit_reports, schema: public }
+- table: { name: bill_verification_tokens, schema: public }
+- table: { name: farmer_qr_tokens, schema: public }
+- table: { name: qr_access_audit_logs, schema: public }
+- table: { name: account_certificates, schema: public }
+- table: { name: certificate_approval_history, schema: public }
+- table: { name: loyalty_settings, schema: public }
+- table: { name: loyalty_ledger, schema: public }
+- table: { name: reward_catalog, schema: public }
+- table: { name: reward_redemptions, schema: public }
+- table: { name: farmer_offers, schema: public }
+- table: { name: offer_redemptions, schema: public }
+- table: { name: farmer_referrals, schema: public }
+- table: { name: notification_campaigns, schema: public }
+- table: { name: notification_delivery_logs, schema: public }
+- table: { name: notification_category_settings, schema: public }
+- table: { name: farmer_notification_preferences, schema: public }
+- table: { name: push_subscriptions, schema: public }
+- table: { name: whatsapp_templates, schema: public }
+- table: { name: whatsapp_message_logs, schema: public }
+- table: { name: whatsapp_webhook_events, schema: public }
+- table: { name: business_settings, schema: public }
+- table: { name: audit_logs, schema: public }
+- table: { name: backup_logs, schema: public }

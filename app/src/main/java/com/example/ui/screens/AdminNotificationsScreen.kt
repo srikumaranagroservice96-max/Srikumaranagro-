@@ -200,9 +200,9 @@ private fun AdminNotifOverviewSection(
                     }
                     Text(
                         text = if (overview.providerStatus.fcmConfigured) {
-                            "Firebase Cloud Messaging HTTP v1 is configured on Render. Background Android push notifications (English & Tamil) are active."
+                            "Firebase Cloud Messaging HTTP v1 is configured in server environment variables. Background Android push notifications (English & Tamil) are active."
                         } else {
-                            "In-app notifications are live via Supabase. Add FCM_SERVICE_ACCOUNT_JSON on Render and google-services.json in app/ to enable killed/background Android pushes."
+                            "In-app notifications use your configured backend server. Add FCM_SERVICE_ACCOUNT_JSON to server environment variables and google-services.json in app/ to enable killed/background Android pushes."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = SoftMintContainer,

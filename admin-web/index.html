@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>Sri Kumaran Agro Service — Admin Portal</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- ── Auth Screen: Login / Forgot Password / Confirm Reset / Mandatory First-Login Change ── -->
+  <div id="authScreen" class="auth-screen">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <div class="brand-mark">SK</div>
+        <div>
+          <h1>Sri Kumaran Agro Service</h1>
+          <p>Staff &amp; Master Admin Portal</p>
+        </div>
+      </div>
+
+      <div id="configWarning" class="alert alert-warning hidden" role="status">
+        Checking live backend connection…
+      </div>
+      <div id="authAlert" class="alert hidden"></div>
+
+      <!-- View 1: Staff / Master Admin Login -->
+      <form id="loginForm" autocomplete="on">
+        <h2 class="auth-title">Admin Sign In</h2>
+        <p class="auth-sub">Authorized staff and master administrators only. No public signup.</p>
+
+        <div class="field">
+          <label for="loginEmail">Email Address</label>
+          <input id="loginEmail" class="input" type="email" autocomplete="username" placeholder="admin@srikumaranagro.com" required />
+        </div>
+        <div class="field">
+          <label for="loginPassword">Password</label>
+          <div class="pwd-wrap">
+            <input id="loginPassword" class="input" type="password" autocomplete="current-password" placeholder="Enter password" required />
+            <button type="button" class="pwd-toggle" data-toggle-pwd="loginPassword">Show</button>
+          </div>
+        </div>
+        <div class="auth-links">
+          <span class="text-subtle">Role-based access enforced</span>
+          <button type="button" class="link-btn" id="openForgotBtn">Forgot password?</button>
+        </div>
+        <button id="loginSubmitBtn" class="btn btn-primary btn-lg" type="submit">Sign In to Admin Portal</button>
+      </form>
+
+      <!-- View 2: Forgot Password Request -->
+      <form id="forgotForm" class="hidden" autocomplete="on">
+        <h2 class="auth-title">Reset Admin Password</h2>
+        <p class="auth-sub">Enter your registered admin email. A single-use reset link (valid for 15 minutes) will be dispatched if the account is active.</p>
+        <div class="field">
+          <label for="forgotEmail">Admin Email</label>
+          <input id="forgotEmail" class="input" type="email" placeholder="admin@srikumaranagro.com" required />
+        </div>
+        <button id="forgotSubmitBtn" class="btn btn-primary btn-lg" type="submit">Send Reset Link</button>
+        <div class="auth-links" style="justify-content:center;margin-top:14px;">
+          <button type="button" class="link-btn" data-back-login="true">← Back to Sign In</button>
+        </div>
+      </form>
+
+      <!-- View 3: Confirm Password Reset (from email ?reset_token=...&email=...) -->
+      <form id="resetConfirmForm" class="hidden" autocomplete="off">
+        <h2 class="auth-title">Set New Password</h2>
+        <p class="auth-sub">Complete your password reset. Use at least 10 characters with letters, numbers, and symbols.</p>
+        <div class="field">
+          <label for="resetEmail">Account Email</label>
+          <input id="resetEmail" class="input" type="email" readonly />
+        </div>
+        <div class="field">
+          <label for="resetNewPwd">New Password</label>
+          <div class="pwd-wrap">
+            <input id="resetNewPwd" class="input" type="password" minlength="10" placeholder="Minimum 10 characters" required />
+            <button type="button" class="pwd-toggle" data-toggle-pwd="resetNewPwd">Show</button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="resetConfirmPwd">Confirm New Password</label>
+          <input id="resetConfirmPwd" class="input" type="password" minlength="10" placeholder="Re-enter password" required />
+        </div>
+        <button id="resetConfirmBtn" class="btn btn-primary btn-lg" type="submit">Update Password</button>
+        <div class="auth-links" style="justify-content:center;margin-top:14px;">
+          <button type="button" class="link-btn" data-back-login="true">← Back to Sign In</button>
+        </div>
+      </form>
+
+      <!-- View 4: Mandatory First-Login Password Change -->
+      <form id="changePwdForm" class="hidden" autocomplete="off">
+        <h2 class="auth-title">Password Change Required</h2>
+        <p class="auth-sub">For security, you must replace your temporary password before accessing the dashboard.</p>
+        <div class="field">
+          <label for="cpCurrent">Current Password</label>
+          <input id="cpCurrent" class="input" type="password" required />
+        </div>
+        <div class="field">
+          <label for="cpNew">New Password</label>
+          <div class="pwd-wrap">
+            <input id="cpNew" class="input" type="password" minlength="10" placeholder="Minimum 10 characters" required />
+            <button type="button" class="pwd-toggle" data-toggle-pwd="cpNew">Show</button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="cpConfirm">Confirm New Password</label>
+          <input id="cpConfirm" class="input" type="password" minlength="10" required />
+        </div>
+        <button id="cpSubmitBtn" class="btn btn-primary btn-lg" type="submit">Save &amp; Continue</button>
+      </form>
+
+      <div class="auth-footer">
+        Connected to Sri Kumaran Agro Service on Nhost<br />
+        Farmers should use the Sri Kumaran Agro Service mobile app.
+      </div>
+    </div>
+  </div>
+
+  <!-- ── Authenticated Admin App Shell ── -->
+  <div id="appShell" class="app-shell hidden">
+    <div id="sidebarBackdrop" class="sidebar-backdrop hidden"></div>
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-head">
+        <div class="brand-mark sm">SK</div>
+        <div>
+          <strong>SKAS Admin</strong>
+          <span>Admin Portal</span>
+        </div>
+      </div>
+      <nav id="sidebarNav" class="sidebar-nav"></nav>
+      <div class="sidebar-foot">
+        Auto-sync: every 20s<br />
+        <span id="lastSyncLabel">Not synced yet</span>
+      </div>
+    </aside>
+
+    <div class="main-col">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="menuBtn" class="btn-icon menu-btn" type="button" aria-label="Open menu">☰</button>
+          <h2 id="pageTitle">Dashboard</h2>
+        </div>
+        <div class="topbar-right">
+          <span class="sync-pill" id="syncPill" title="Shared live database with Farmer App">
+            <span class="sync-dot" id="syncDot"></span>
+            <span id="syncText">Live</span>
+          </span>
+          <button id="refreshBtn" class="btn btn-secondary btn-sm" type="button">↻ Refresh</button>
+          <div class="user-chip">
+            <strong id="userName">Admin</strong>
+            <span id="userRole">master_admin</span>
+          </div>
+          <button id="logoutBtn" class="btn btn-danger-soft btn-sm" type="button">Sign Out</button>
+        </div>
+      </header>
+
+      <main id="contentArea" class="content">
+        <div class="loading-box">Loading workspace…</div>
+      </main>
+    </div>
+  </div>
+
+  <!-- ── Reusable Modal & Toast Container ── -->
+  <div id="modalRoot" class="modal-backdrop hidden"></div>
+  <div id="toastRoot" class="toast-container"></div>
+
+  <script src="./config.js"></script>
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

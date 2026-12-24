@@ -212,31 +212,17 @@ fun AdminPortalScreen(
             UserRole.MASTER_ADMIN -> AdminTab.entries
             UserRole.BRANCH_MANAGER -> listOf(
                 AdminTab.OVERVIEW,
-                AdminTab.POS,
                 AdminTab.OFFLINE_BILLING,
                 AdminTab.FARMERS,
                 AdminTab.PASSBOOK,
-                AdminTab.CREDIT,
-                AdminTab.OVERDUE,
                 AdminTab.CREDIT_COLLECTION,
-                AdminTab.INVENTORY,
-                AdminTab.PURCHASES,
-                AdminTab.SUPPLIERS,
                 AdminTab.PRODUCTS,
-                AdminTab.BILLING,
-                AdminTab.PAYMENTS,
-                AdminTab.CASH_BOOK,
-                AdminTab.SHOP_CLOSING,
                 AdminTab.VISITS,
-                AdminTab.LOYALTY,
                 AdminTab.WHATSAPP,
                 AdminTab.NOTIFICATIONS,
                 AdminTab.QR_SCANNER,
                 AdminTab.SELF_SERVICE_ADMIN,
-                AdminTab.REPORTS,
                 AdminTab.MASTER_REPORTS,
-                AdminTab.ACCOUNTING_REPORTS,
-                AdminTab.STOCK_REPORTS,
                 AdminTab.STAFF,
                 AdminTab.BRANCHES,
             )
@@ -282,9 +268,9 @@ fun AdminPortalScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Column {
-                        Text(s.adminDashboard, style = MaterialTheme.typography.titleLarge, color = PureWhite, fontWeight = FontWeight.Bold)
-                        Text("${staff.fullName.ifBlank { staff.email }} • ${role.apiValue.replace('_', ' ').uppercase()}", style = MaterialTheme.typography.bodySmall, color = SoftMintContainer)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(s.adminDashboard, style = MaterialTheme.typography.titleLarge, color = PureWhite, fontWeight = FontWeight.Bold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        Text("${staff.fullName.ifBlank { staff.email }} • ${role.apiValue.replace('_', ' ').uppercase()}", style = MaterialTheme.typography.bodySmall, color = SoftMintContainer, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         LanguageTogglePill(uiState.language, onToggleLanguage, onDarkBackground = true)
@@ -358,6 +344,19 @@ fun AdminPortalScreen(
             }
         }
 
+        if (uiState.isLoading) {
+            androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
+        if (!uiState.isOnline) {
+            Surface(color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "Offline — showing cached data where available. Changes will resume once reconnected.",
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+            }
+        }
         if (!uiState.statusMessage.isNullOrBlank()) {
             Surface(color = StatusPaidBg, modifier = Modifier.fillMaxWidth()) {
                 Text(uiState.statusMessage, color = StatusPaidText, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))

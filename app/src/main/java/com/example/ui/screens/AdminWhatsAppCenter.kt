@@ -204,7 +204,7 @@ private fun WhatsAppProviderBanner(
                         val pdfTxt = if (provider.publicBaseUrlConfigured) "Signed PDF links active" else "Media upload only"
                         "$webhookTxt • $pdfTxt"
                     } else {
-                        "Delivery is never simulated. Configure WHATSAPP_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID on Render."
+                        "Delivery is never simulated. Configure WHATSAPP_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID in server environment variables."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = fg,
@@ -882,7 +882,7 @@ private fun WhatsAppTemplatesTab(
         AgroEmptyState(
             icon = Icons.Rounded.Description,
             title = "No Templates Loaded",
-            body = "Apply the Phase 4 Supabase migration to seed the 10 approved Meta WhatsApp template slots.",
+            body = "Initialize your configured database to create the WhatsApp tables and seed the 10 approved Meta WhatsApp template slots.",
         )
         return
     }

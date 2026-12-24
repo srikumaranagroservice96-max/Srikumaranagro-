@@ -1,0 +1,367 @@
+const SESSION_TOKEN_KEY = 'skas_admin_token';
+const SESSION_USER_KEY = 'skas_admin_user';
+const SESSION_CONFIG_KEY = 'skas_admin_public_config';
+
+const SAFE_NHOST_TOKEN = /^[a-z0-9][a-z0-9-]{0,62}$/i;
+
+function isBadUrlOrId(v) {
+  return !v || /YOUR_BACKEND_|YOUR_API_|YOUR_PROJECT_|YOUR_NHOST_|YOUR_SUBDOMAIN|YOUR_REGION|example\.com|supabase\.co|onrender\.com|appwrite\.io/i.test(String(v));
+}
+
+function cleanNhostToken(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (isBadUrlOrId(s) || !SAFE_NHOST_TOKEN.test(s)) return '';
+  return s;
+}
+
+export function normalizeApiBase(rawExplicit) {
+  let explicit = String(rawExplicit || '').trim().replace(/\/+$/, '').replace(/\/api$/i, '');
+  if (!/^https:\/\//i.test(explicit) || isBadUrlOrId(explicit)) return '';
+  if (/\.functions\.[^/]+\.nhost\.run$/i.test(explicit)) {
+    explicit = `${explicit}/v1`;
+  }
+  return explicit;
+}
+
+export function resolveNhostApiBase({ apiBaseUrl = '', nhostSubdomain = '', nhostRegion = '' } = {}) {
+  const explicit = normalizeApiBase(apiBaseUrl);
+  if (explicit) return explicit;
+  const sub = cleanNhostToken(nhostSubdomain);
+  const reg = cleanNhostToken(nhostRegion);
+  if (sub && reg) return `https://${sub}.functions.${reg}.nhost.run/v1`;
+  return '';
+}
+
+export function getPublicConfigOverride() {
+  try {
+    const raw = sessionStorage.getItem(SESSION_CONFIG_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch { return null; }
+}
+
+/**
+ * Stores ONLY public Nhost identifiers / Function URL (never private secrets) in sessionStorage.
+ */
+export function savePublicConfigOverride({ apiBaseUrl = '', nhostSubdomain = '', nhostRegion = '' }) {
+  const payload = {
+    API_BASE_URL: normalizeApiBase(apiBaseUrl),
+    NHOST_SUBDOMAIN: cleanNhostToken(nhostSubdomain),
+    NHOST_REGION: cleanNhostToken(nhostRegion),
+  };
+  try { sessionStorage.setItem(SESSION_CONFIG_KEY, JSON.stringify(payload)); } catch { /* ignore */ }
+  return payload;
+}
+
+export function clearPublicConfigOverride() {
+  try { sessionStorage.removeItem(SESSION_CONFIG_KEY); } catch { /* ignore */ }
+}
+
+export function getConfig() {
+  const base = window.SKAS_ADMIN_CONFIG || {};
+  const ov = getPublicConfigOverride() || {};
+  const rawApi = String(ov.API_BASE_URL || base.API_BASE_URL || '').trim();
+  const nhostSubdomain = cleanNhostToken(ov.NHOST_SUBDOMAIN || base.NHOST_SUBDOMAIN);
+  const nhostRegion = cleanNhostToken(ov.NHOST_REGION || base.NHOST_REGION);
+  const apiBaseUrl = resolveNhostApiBase({ apiBaseUrl: rawApi, nhostSubdomain, nhostRegion });
+  return {
+    apiBaseUrl,
+    rawApiBaseUrl: rawApi,
+    nhostSubdomain,
+    nhostRegion,
+    autoRefreshMs: Number(base.AUTO_REFRESH_MS || 20000),
+    timeoutMs: Number(base.REQUEST_TIMEOUT_MS || 20000),
+    hasOverride: Boolean(getPublicConfigOverride()),
+  };
+}
+
+export function getMissingSettings() {
+  const base = window.SKAS_ADMIN_CONFIG || {};
+  const ov = getPublicConfigOverride() || {};
+  const rawApi = String(ov.API_BASE_URL || base.API_BASE_URL || '').trim();
+  const rawSub = String(ov.NHOST_SUBDOMAIN || base.NHOST_SUBDOMAIN || '').trim();
+  const rawReg = String(ov.NHOST_REGION || base.NHOST_REGION || '').trim();
+  if (resolveNhostApiBase({ apiBaseUrl: rawApi, nhostSubdomain: rawSub, nhostRegion: rawReg })) {
+    return [];
+  }
+  if (/supabase\.co|onrender\.com|appwrite\.io/i.test(rawApi)) {
+    return ['API_BASE_URL (obsolete URL rejected — set NHOST_SUBDOMAIN + NHOST_REGION)'];
+  }
+  const missing = [];
+  if (!cleanNhostToken(rawSub)) missing.push('NHOST_SUBDOMAIN');
+  if (!cleanNhostToken(rawReg)) missing.push('NHOST_REGION');
+  return missing.length ? missing : ['API_BASE_URL'];
+}
+
+export function isConfigPlaceholder() {
+  return getMissingSettings().length > 0;
+}
+
+export async function checkBackendHealth() {
+  const missing = getMissingSettings();
+  if (missing.length > 0) {
+    return {
+      connected: false,
+      status: 'BACKEND NOT CONFIGURED',
+      detail: `Missing or invalid Nhost settings in config.js: ${missing.join(', ')}.`,
+      missing,
+    };
+  }
+  const cfg = getConfig();
+  const timeoutMs = Math.min(cfg.timeoutMs || 10000, 10000);
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    const res = await fetch(`${cfg.apiBaseUrl}/api/health`, {
+      headers: { Accept: 'application/json' },
+      signal: ctrl.signal,
+    });
+    clearTimeout(timer);
+    const text = await res.text();
+    let d = {};
+    if (text) { try { d = JSON.parse(text) || {}; } catch { d = {}; } }
+    const code = String(d.database_error_code || d.error_code || '');
+    const errMsg = String(d.database_error || d.error || d.message || '');
+    if (res.status === 404) {
+      return { connected: false, status: 'ENDPOINT NOT REACHABLE', detail: 'Nhost Functions health endpoint was not found. Deploy nhost/functions/.', missing: [] };
+    }
+    if (res.status === 401 || res.status === 403 || code === 'DATABASE_CREDENTIALS_MISSING' || code === 'NHOST_AUTH_FAILED') {
+      return { connected: false, status: 'AUTHENTICATION FAILED', detail: errMsg || 'Verify NHOST_ADMIN_SECRET and JWT_SECRET in Nhost Dashboard Secrets.', missing: [] };
+    }
+    if (!d.database_configured || code === 'DATABASE_NOT_CONFIGURED' || code === 'SCHEMA_INCOMPLETE' || d.schema_ready === false) {
+      return { connected: false, status: 'DATABASE NOT CONFIGURED', detail: errMsg || 'Nhost PostgreSQL/Hasura schema is not configured yet.', missing: [] };
+    }
+    if (res.ok && (d.ok === true || (d.database_reachable === true && d.schema_ready === true))) {
+      return { connected: true, status: 'CONNECTED', detail: `Connected to live Nhost backend (${d.provider || 'nhost-postgres'}).`, missing: [] };
+    }
+    return { connected: false, status: 'NETWORK ERROR', detail: errMsg || `Unexpected health response (HTTP ${res.status}).`, missing: [] };
+  } catch {
+    return { connected: false, status: 'NETWORK ERROR', detail: 'Unable to reach Nhost Functions. Check deployment, CORS, and auto-pause wake-up.', missing: [] };
+  }
+}
+
+export function getToken() {
+  try { return sessionStorage.getItem(SESSION_TOKEN_KEY) || ''; } catch { return ''; }
+}
+
+export function setSession(token, user) {
+  try {
+    sessionStorage.setItem(SESSION_TOKEN_KEY, token);
+    sessionStorage.setItem(SESSION_USER_KEY, JSON.stringify(user || {}));
+  } catch { /* ignore storage restrictions */ }
+}
+
+export function getStoredUser() {
+  try {
+    const raw = sessionStorage.getItem(SESSION_USER_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch { return null; }
+}
+
+export function clearSession() {
+  try {
+    sessionStorage.removeItem(SESSION_TOKEN_KEY);
+    sessionStorage.removeItem(SESSION_USER_KEY);
+  } catch { /* ignore */ }
+}
+
+let onUnauthorized = null;
+export function setUnauthorizedHandler(fn) { onUnauthorized = fn; }
+
+export class ApiError extends Error {
+  constructor(message, { status = 0, code = '', payload = null } = {}) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.payload = payload;
+  }
+}
+
+function extractErrorMessage(data, status) {
+  if (data && typeof data === 'object') {
+    const msg = data.error?.message || (typeof data.error === 'string' ? data.error : '') || data.message || data.msg || '';
+    if (msg) return String(msg);
+  }
+  if (status === 401) return 'Session expired or invalid credentials. Please sign in again.';
+  if (status === 403) return 'You do not have permission to perform this action.';
+  if (status === 404) return 'Requested record or endpoint was not found.';
+  if (status === 503) return 'Backend server or database is not configured or temporarily unavailable.';
+  return `Request failed (HTTP ${status || 'error'}).`;
+}
+
+export async function apiFetch(path, { method = 'GET', body = undefined, headers = {}, auth = true } = {}) {
+  if (!navigator.onLine) {
+    throw new ApiError('No internet connection. Check your network and try again.', { status: 0, code: 'OFFLINE' });
+  }
+  const cfg = getConfig();
+  if (!cfg.apiBaseUrl) {
+    throw new ApiError('Admin Website API_BASE_URL is missing in config.js.', { status: 503, code: 'UNCONFIGURED' });
+  }
+
+  const reqHeaders = { Accept: 'application/json', 'x-client-info': 'skas-admin-web/1.0', ...headers };
+  if (auth) {
+    const tok = getToken();
+    if (tok) reqHeaders.Authorization = `Bearer ${tok}`;
+  }
+  const init = { method, headers: reqHeaders };
+  if (body !== undefined) {
+    reqHeaders['Content-Type'] = 'application/json';
+    init.body = JSON.stringify(body);
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), cfg.timeoutMs);
+  init.signal = controller.signal;
+
+  let res;
+  try {
+    res = await fetch(`${cfg.apiBaseUrl}${path}`, init);
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      throw new ApiError('Request timed out contacting backend server.', { status: 504, code: 'TIMEOUT' });
+    }
+    throw new ApiError('Unable to reach backend API server. Check CORS, ALLOWED_ORIGIN, and config.js.', { status: 0, code: 'NETWORK' });
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const text = await res.text();
+  let data = null;
+  if (text) {
+    try { data = JSON.parse(text); } catch { data = { message: text.slice(0, 240) }; }
+  }
+
+  if (!res.ok) {
+    const msg = extractErrorMessage(data, res.status);
+    if (res.status === 401 && /invalid jwt|missing authorization/i.test(msg)) {
+      throw new ApiError(
+        `Backend gateway rejected request (${msg}). Verify API_BASE_URL and server deployment.`,
+        { status: res.status, code: 'GATEWAY_AUTH_ERROR', payload: data },
+      );
+    }
+    if (res.status === 401 && auth && typeof onUnauthorized === 'function') {
+      if (!path.includes('/auth/staff/login') && !path.includes('/auth/staff/change-password')) {
+        onUnauthorized(msg);
+      }
+    }
+    throw new ApiError(msg, { status: res.status, code: data?.code || '', payload: data });
+  }
+  return data;
+}
+
+export async function downloadAuthenticatedFile(path, fallbackFilename) {
+  const cfg = getConfig();
+  const headers = { 'x-client-info': 'skas-admin-web/1.0' };
+  const tok = getToken();
+  if (tok) headers.Authorization = `Bearer ${tok}`;
+
+  const res = await fetch(`${cfg.apiBaseUrl}${path}`, { headers });
+  if (!res.ok) {
+    let msg = `Download failed (HTTP ${res.status})`;
+    try {
+      const errData = await res.json();
+      msg = extractErrorMessage(errData, res.status);
+    } catch { /* ignore */ }
+    throw new ApiError(msg, { status: res.status });
+  }
+  const blob = await res.blob();
+  const cd = res.headers.get('content-disposition') || '';
+  const match = /filename="?([^";]+)"?/i.exec(cd);
+  const filename = match ? match[1] : fallbackFilename;
+
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// ── Security & Formatting Helpers ────────────────────────────────────────────
+export function escHtml(val) {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+const inrFmt = new Intl.NumberFormat('en-IN', {
+  style: 'currency',
+  currency: 'INR',
+  maximumFractionDigits: 2,
+});
+
+export function fmtInr(val) {
+  const n = Number(val || 0);
+  return inrFmt.format(Number.isFinite(n) ? n : 0);
+}
+
+export function fmtDate(val) {
+  if (!val) return '—';
+  const d = new Date(val);
+  if (Number.isNaN(d.getTime())) return escHtml(String(val).slice(0, 10));
+  return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+}
+
+export function fmtDateTime(val) {
+  if (!val) return '—';
+  const d = new Date(val);
+  if (Number.isNaN(d.getTime())) return escHtml(String(val));
+  return d.toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
+export function statusBadge(status) {
+  const s = String(status || '').toLowerCase();
+  if (['active', 'approved', 'paid', 'confirmed', 'completed', 'resolved', 'sent', 'delivered'].includes(s)) {
+    return `<span class="badge badge-green">${escHtml(status)}</span>`;
+  }
+  if (['partial', 'pending', 'requested', 'under_review', 'assigned', 'visit_scheduled', 'queued', 'low'].includes(s)) {
+    return `<span class="badge badge-amber">${escHtml(status)}</span>`;
+  }
+  if (['cancelled', 'rejected', 'overdue', 'unpaid', 'failed', 'suspended', 'inactive', 'out', 'on_hold', 'disabled'].includes(s)) {
+    return `<span class="badge badge-red">${escHtml(status)}</span>`;
+  }
+  return `<span class="badge badge-gray">${escHtml(status || '—')}</span>`;
+}
+
+export function roleLabel(role) {
+  return String(role || '').replace(/_/g, ' ');
+}
+
+export function renderBarChart(series, { color = '#0f6b47', formatVal = (v) => fmtInr(v) } = {}) {
+  const items = Array.isArray(series) ? series : [];
+  if (!items.length) return '<div class="empty-state">No chart data for this period.</div>';
+  const maxVal = Math.max(1, ...items.map((d) => Number(d.value || 0)));
+  const w = Math.max(360, items.length * 56);
+  const h = 210;
+  const padB = 34;
+  const padT = 24;
+  const plotH = h - padB - padT;
+  const barW = Math.min(34, (w - 32) / items.length - 10);
+
+  const bars = items.map((d, idx) => {
+    const val = Number(d.value || 0);
+    const barH = Math.max(val > 0 ? 4 : 0, Math.round((val / maxVal) * plotH));
+    const slotW = (w - 32) / items.length;
+    const x = 16 + idx * slotW + (slotW - barW) / 2;
+    const y = padT + (plotH - barH);
+    const lbl = escHtml(String(d.label || '').slice(0, 10));
+    const vTxt = val >= 1000 ? `${(val / 1000).toFixed(1)}k` : String(Math.round(val));
+    return `
+      <g>
+        <rect x="${x.toFixed(1)}" y="${y}" width="${barW.toFixed(1)}" height="${barH}" rx="4" fill="${color}" opacity="0.9">
+          <title>${lbl}: ${escHtml(formatVal(val))}</title>
+        </rect>
+        ${val > 0 ? `<text class="chart-val-label" x="${(x + barW / 2).toFixed(1)}" y="${y - 5}" text-anchor="middle">${escHtml(vTxt)}</text>` : ''}
+        <text class="chart-bar-label" x="${(x + barW / 2).toFixed(1)}" y="${h - 14}" text-anchor="middle">${lbl}</text>
+      </g>`;
+  }).join('');
+
+  return `<svg class="chart-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="xMidYMid meet">
+    <line x1="12" y1="${h - padB}" x2="${w - 12}" y2="${h - padB}" stroke="#dce5df" stroke-width="1" />
+    ${bars}
+  </svg>`;
+}

@@ -1,0 +1,10 @@
+{
+  "name": "skas-nhost-functions",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Nhost Free Serverless Functions for Sri Kumaran Agro Service (5 functions, within 10-function limit).",
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

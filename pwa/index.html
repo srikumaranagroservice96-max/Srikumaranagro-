@@ -7,7 +7,9 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Sri Kumaran Agro" />
-  <meta name="skas-api-base" content="https://agro.onrender.com" />
+  <meta name="skas-nhost-subdomain" content="YOUR_NHOST_SUBDOMAIN" />
+  <meta name="skas-nhost-region" content="YOUR_NHOST_REGION" />
+  <meta name="skas-api-base" content="https://YOUR_NHOST_SUBDOMAIN.functions.YOUR_NHOST_REGION.nhost.run/v1" />
   <title>Sri Kumaran Agro Service</title>
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" href="./icon.svg" type="image/svg+xml" />
@@ -652,14 +654,11 @@
           <button type="button" class="btn-liquid btn-liquid-primary magnetic" id="farmerEntryBtn">
             <span>FARMER LOGIN</span>
           </button>
-          <button type="button" class="btn-liquid btn-liquid-glass magnetic" id="adminEntryBtn">
-            <span>ADMIN LOGIN</span>
-          </button>
         </div>
         <button type="button" class="btn-liquid btn-liquid-glass" id="installBtn" style="display:none; min-height:48px; font-size:12px;">
           <span>INSTALL APP ON PHONE</span>
         </button>
-        <div class="landing-foot">Sri Kumaran Agro Service • Powered by Supabase PostgreSQL</div>
+        <div class="landing-foot">Sri Kumaran Agro Service</div>
       </div>
     </main>
   </section>
@@ -680,15 +679,15 @@
       </div>
 
       <div class="glass-card" id="loginCard">
-        <div class="role-tabs" role="tablist">
-          <button type="button" class="role-tab active" id="tabFarmer" role="tab" aria-selected="true">Farmer Login</button>
-          <button type="button" class="role-tab" id="tabAdmin" role="tab" aria-selected="false">Admin Login</button>
+        <div class="role-tabs" role="heading" aria-level="2">
+          <div class="role-tab active" style="cursor:default; grid-column:1/-1; width:100%;">Farmer Login</div>
         </div>
 
+        <div id="backendStatusMsg" class="msg err" role="status" style="display:none; background:#FEF3C7; color:#78350F; border:1px solid rgba(245,158,11,0.45);"></div>
         <div id="statusMsg" class="msg ok" role="status"></div>
         <div id="errorMsg" class="msg err" role="alert"></div>
 
-        <!-- Real Supabase Farmer OTP Flow -->
+        <!-- Real Backend Farmer OTP Flow -->
         <form id="farmerForm">
           <div class="field">
             <label for="mobileInput">Mobile Number (+91)</label>
@@ -713,29 +712,8 @@
             <button type="button" class="link-btn" id="changeMobileBtn">Change Mobile</button>
             <button type="button" class="link-btn" id="resendOtpBtn">Resend OTP</button>
           </div>
-        </form>
-
-        <!-- Real Supabase Master Admin Flow -->
-        <form id="adminForm" style="display:none;">
-          <div class="field">
-            <label for="adminEmail">Admin Email ID</label>
-            <input id="adminEmail" type="email" autocomplete="username" placeholder="Enter Admin email" required />
-          </div>
-          <div class="field">
-            <label for="adminPassword">Password</label>
-            <div class="input-wrap">
-              <input id="adminPassword" type="password" autocomplete="current-password" placeholder="Enter password" style="padding-right:64px;" required />
-              <button type="button" class="pwd-toggle" id="togglePwdBtn" aria-label="Show password">Show</button>
-            </div>
-          </div>
-          <div style="text-align:right; margin:-6px 0 12px;">
-            <button type="button" class="link-btn" id="forgotPwdBtn">Forgot Password?</button>
-          </div>
-          <button type="submit" class="btn-liquid btn-liquid-primary" id="adminSubmitBtn">
-            <span>SECURE LOGIN</span>
-          </button>
-          <p style="font-size:12px; color:var(--muted); text-align:center; margin:12px 0 0; line-height:1.45;">
-            Protected by rate limiting, account lockout, and mandatory first-login password rotation.
+          <p style="font-size:12px; color:var(--muted); text-align:center; margin:14px 0 0; line-height:1.45;">
+            Registered farmers only. Staff &amp; Master Admin manage the business via the separate Admin Website.
           </p>
         </form>
       </div>
@@ -744,7 +722,93 @@
 
   <script>
     (function () {
-      const apiBase = (document.querySelector('meta[name="skas-api-base"]')?.content || "").replace(/\/$/, "");
+      function isBadToken(v) {
+        return !v || /YOUR_BACKEND_|YOUR_API_|YOUR_PROJECT_|YOUR_NHOST_|YOUR_SUBDOMAIN|YOUR_REGION|example\.com|supabase\.co|onrender\.com|appwrite\.io/i.test(String(v));
+      }
+      function normalizeApiBase(raw) {
+        let cleaned = String(raw || "").trim().replace(/\/+$/, "").replace(/\/api$/i, "");
+        if (!/^https:\/\//i.test(cleaned) || isBadToken(cleaned)) return "";
+        if (/\.functions\.[^/]+\.nhost\.run$/i.test(cleaned)) cleaned += "/v1";
+        return cleaned;
+      }
+      const rawSubMeta = (document.querySelector('meta[name="skas-nhost-subdomain"]')?.content || "").trim();
+      const rawRegMeta = (document.querySelector('meta[name="skas-nhost-region"]')?.content || "").trim();
+      const rawApiBaseMeta = (document.querySelector('meta[name="skas-api-base"]')?.content || "").trim();
+      const cleanSub = !isBadToken(rawSubMeta) && /^[a-z0-9][a-z0-9-]{0,62}$/i.test(rawSubMeta) ? rawSubMeta.toLowerCase() : "";
+      const cleanReg = !isBadToken(rawRegMeta) && /^[a-z0-9][a-z0-9-]{0,62}$/i.test(rawRegMeta) ? rawRegMeta.toLowerCase() : "";
+      const apiBase = normalizeApiBase(rawApiBaseMeta) || (cleanSub && cleanReg ? `https://${cleanSub}.functions.${cleanReg}.nhost.run/v1` : "");
+      const isApiConfigured = Boolean(apiBase);
+      function getMissingMetaSettings() {
+        if (apiBase) return [];
+        if (/supabase\.co|onrender\.com|appwrite\.io/i.test(rawApiBaseMeta)) return ["skas-api-base (obsolete URL rejected)"];
+        const missing = [];
+        if (!cleanSub) missing.push("skas-nhost-subdomain");
+        if (!cleanReg) missing.push("skas-nhost-region");
+        return missing.length ? missing : ["skas-api-base"];
+      }
+      async function checkPwaBackendHealth() {
+        const box = document.getElementById("backendStatusMsg");
+        if (!box) return;
+        const missing = getMissingMetaSettings();
+        if (missing.length > 0) {
+          box.textContent = `BACKEND NOT CONFIGURED: Set ${missing.join(", ")} in index.html.`;
+          box.style.display = "block";
+          return;
+        }
+        try {
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), 8000);
+          const res = await fetch(`${apiBase}/api/health`, {
+            headers: { Accept: "application/json" },
+            signal: ctrl.signal,
+          });
+          clearTimeout(timer);
+          const data = await res.json().catch(() => ({}));
+          if (res.ok && (data.ok === true || (data.database_reachable === true && data.schema_ready === true))) {
+            box.style.display = "none";
+            box.textContent = "";
+          } else if (res.status === 404) {
+            box.textContent = "ENDPOINT NOT REACHABLE: Deploy nhost/functions/ and verify Nhost subdomain & region.";
+            box.style.display = "block";
+          } else if (res.status === 401 || res.status === 403 || data.database_error_code === "DATABASE_CREDENTIALS_MISSING" || data.database_error_code === "NHOST_AUTH_FAILED") {
+            box.textContent = `AUTHENTICATION FAILED: ${data.database_error || data.error || "Verify NHOST_ADMIN_SECRET and JWT_SECRET in Nhost Dashboard Secrets."}`;
+            box.style.display = "block";
+          } else if (!data.database_configured || data.schema_ready === false || data.database_error_code === "DATABASE_NOT_CONFIGURED") {
+            box.textContent = `DATABASE NOT CONFIGURED: ${data.database_error || data.error || "Nhost PostgreSQL/Hasura schema is not configured yet."}`;
+            box.style.display = "block";
+          } else {
+            box.textContent = `NETWORK ERROR: ${data.database_error || data.error || `Backend health returned HTTP ${res.status}.`}`;
+            box.style.display = "block";
+          }
+        } catch {
+          box.textContent = "NETWORK ERROR: Unable to reach Nhost Functions. Free projects may be waking from auto-pause.";
+          box.style.display = "block";
+        }
+      }
+      function apiHeaders() {
+        return { "Content-Type": "application/json", "x-client-info": "skas-pwa/1.0" };
+      }
+      async function apiFetch(path, options = {}, timeoutMs = 20000) {
+        if (!isApiConfigured) {
+          throw new Error("Nhost backend is not configured in index.html (set skas-nhost-subdomain and skas-nhost-region).");
+        }
+        if (typeof navigator !== "undefined" && navigator.onLine === false) {
+          throw new Error("No internet connection. Please reconnect and try again.");
+        }
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+        try {
+          const mergedHeaders = { ...apiHeaders(), ...(options.headers || {}) };
+          return await fetch(apiBase + path, { ...options, headers: mergedHeaders, signal: ctrl.signal });
+        } catch (err) {
+          if (err && err.name === "AbortError") {
+            throw new Error("Server response timed out. Please retry in a few seconds.");
+          }
+          throw err;
+        } finally {
+          clearTimeout(timer);
+        }
+      }
       const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
       const splash = document.getElementById("splash");
       const landingView = document.getElementById("landingView");
@@ -1067,32 +1131,16 @@
       function showOk(text) { clearMsgs(); statusMsg.textContent = text; statusMsg.classList.add("show"); }
       function showErr(text) { clearMsgs(); errorMsg.textContent = text; errorMsg.classList.add("show"); }
 
-      const tabFarmer = document.getElementById("tabFarmer");
-      const tabAdmin = document.getElementById("tabAdmin");
       const farmerForm = document.getElementById("farmerForm");
-      const adminForm = document.getElementById("adminForm");
 
-      function selectRole(isAdmin) {
+      function transitionToLogin() {
         clearMsgs();
-        tabFarmer.classList.toggle("active", !isAdmin);
-        tabFarmer.setAttribute("aria-selected", String(!isAdmin));
-        tabAdmin.classList.toggle("active", isAdmin);
-        tabAdmin.setAttribute("aria-selected", String(isAdmin));
-        farmerForm.style.display = isAdmin ? "none" : "block";
-        adminForm.style.display = isAdmin ? "block" : "none";
-      }
-      tabFarmer.addEventListener("click", () => selectRole(false));
-      tabAdmin.addEventListener("click", () => selectRole(true));
-
-      function transitionToLogin(isAdmin) {
-        selectRole(isAdmin);
         if (reduced) { showView("loginView"); return; }
         portalBurst = 1;
         landingView.classList.add("dissolving");
         setTimeout(() => showView("loginView"), 340);
       }
-      document.getElementById("farmerEntryBtn").addEventListener("click", () => transitionToLogin(false));
-      document.getElementById("adminEntryBtn").addEventListener("click", () => transitionToLogin(true));
+      document.getElementById("farmerEntryBtn").addEventListener("click", transitionToLogin);
       document.getElementById("backLandingBtn").addEventListener("click", () => showView("landingView"));
 
       // Progressive 6-box luminous OTP
@@ -1121,17 +1169,6 @@
           : `<span>${idleText}</span>`;
       }
 
-      const pwdInput = document.getElementById("adminPassword");
-      const togglePwdBtn = document.getElementById("togglePwdBtn");
-      if (togglePwdBtn && pwdInput) {
-        togglePwdBtn.addEventListener("click", () => {
-          const showing = pwdInput.type === "text";
-          pwdInput.type = showing ? "password" : "text";
-          togglePwdBtn.textContent = showing ? "Show" : "Hide";
-          togglePwdBtn.setAttribute("aria-label", showing ? "Show password" : "Hide password");
-        });
-      }
-
       function startResendCountdown(seconds) {
         const btn = document.getElementById("resendOtpBtn");
         let left = seconds;
@@ -1144,7 +1181,35 @@
         }, 1000);
       }
 
-      // Real Supabase Farmer OTP Flow
+      function extractApiError(data, status, context) {
+        const msg = (data && (data.error || data.message || data.msg) || "").toString().trim();
+        const lower = msg.toLowerCase();
+        const isGateway = lower.includes("invalid jwt") || lower.includes("missing authorization") || lower.includes("no api key") || lower.includes("invalid api key");
+        if (status === 401 && isGateway) {
+          return `Backend gateway rejected the request (${msg}). Verify skas-api-base and backend authentication configuration.`;
+        }
+        if (msg) return msg;
+        if (status === 401) {
+          if (context === "verify_otp") return "Incorrect OTP code. Please check the 6-digit code and try again.";
+          if (context === "admin_login") return "Invalid admin email or password.";
+          if (context === "send_otp") return "Unable to authorize OTP request with the backend server. Check skas-api-base and server deployment.";
+          return "Request was not authorized by the server (401).";
+        }
+        if (status === 403) return context === "send_otp" || context === "verify_otp"
+          ? "This farmer account is pending approval or inactive. Please contact Sri Kumaran Agro Service."
+          : "Access denied or account is inactive.";
+        if (status === 404) return context === "send_otp" || context === "verify_otp"
+          ? "This mobile number is not registered. Please submit a New Farmer Request Approval."
+          : "Authentication endpoint was not found. Check skas-api-base URL.";
+        if (status === 429) return "Too many attempts. Please wait and try again.";
+        if (status >= 500) return "OTP service is temporarily unavailable. Please try again shortly.";
+        return `Request failed (${status}). Please try again.`;
+      }
+
+      document.getElementById("mobileInput").addEventListener("input", () => { if (errorMsg.classList.contains("show")) clearMsgs(); });
+      document.getElementById("otpInput").addEventListener("input", () => { if (errorMsg.classList.contains("show")) clearMsgs(); });
+
+      // Real Backend Farmer OTP Flow
       farmerForm.addEventListener("submit", async (e) => {
         e.preventDefault();
         clearMsgs();
@@ -1154,13 +1219,13 @@
         setButtonLoading(btn, true, otpSent ? "CONTINUE" : "SEND OTP", otpSent ? "VERIFYING…" : "SENDING OTP…");
         try {
           if (!otpSent) {
-            const res = await fetch(apiBase + "/api/auth/farmer/send-otp", {
+            const res = await apiFetch("/api/auth/farmer/send-otp", {
               method: "POST",
-              headers: { "Content-Type": "application/json" },
+              headers: apiHeaders(),
               body: JSON.stringify({ mobile_number: mobile }),
             });
             const data = await res.json().catch(() => ({}));
-            if (!res.ok) throw new Error(data.error || "Could not send OTP.");
+            if (!res.ok || !data.success) throw new Error(extractApiError(data, res.status, "send_otp"));
             otpSent = true;
             document.getElementById("mobileInput").disabled = true;
             document.getElementById("otpWrap").style.display = "block";
@@ -1178,31 +1243,27 @@
           } else {
             const otp = otpInput.value.replace(/\D/g, "").slice(0, 6);
             if (otp.length !== 6) throw new Error("Enter the 6-digit verification code.");
-            const res = await fetch(apiBase + "/api/auth/farmer/verify-otp", {
+            const res = await apiFetch("/api/auth/farmer/verify-otp", {
               method: "POST",
-              headers: { "Content-Type": "application/json" },
+              headers: apiHeaders(),
               body: JSON.stringify({ mobile_number: mobile, otp }),
             });
             const data = await res.json().catch(() => ({}));
-            if (!res.ok) throw new Error(data.error || "OTP verification failed.");
-            window.__skasSessionToken = data.access_token || null;
+            if (!res.ok || !data.access_token) throw new Error(extractApiError(data, res.status, "verify_otp"));
+            window.__skasSessionToken = data.access_token;
             loginCard.classList.add("success-dissolve");
-            showOk(
-              data.is_new_farmer
-                ? "Verified! Your new Sri Kumaran Agro Service farmer account is ready."
-                : "Verified successfully. Opening Sri Kumaran Agro Service…"
-            );
+            showOk("Verified successfully. Opening Sri Kumaran Agro Service…");
           }
         } catch (err) {
           showErr(err.message || "Network error. Check backend configuration.");
         } finally {
-          if (!otpSent) setButtonLoading(btn, false, "SEND OTP");
-          else if (btn.disabled) setButtonLoading(btn, false, "CONTINUE");
+          setButtonLoading(btn, false, otpSent ? "CONTINUE" : "SEND OTP");
         }
       });
 
       document.getElementById("changeMobileBtn").addEventListener("click", () => {
         otpSent = false;
+        if (resendTimer) clearInterval(resendTimer);
         document.getElementById("mobileInput").disabled = false;
         document.getElementById("otpWrap").style.display = "none";
         document.getElementById("otpActions").style.display = "none";
@@ -1211,51 +1272,25 @@
         setButtonLoading(document.getElementById("farmerSubmitBtn"), false, "SEND OTP");
         clearMsgs();
       });
-      document.getElementById("resendOtpBtn").addEventListener("click", () => {
-        otpSent = false;
-        farmerForm.dispatchEvent(new Event("submit"));
-      });
-
-      // Real Supabase Master Admin Flow
-      adminForm.addEventListener("submit", async (e) => {
-        e.preventDefault();
+      document.getElementById("resendOtpBtn").addEventListener("click", async () => {
         clearMsgs();
-        const email = document.getElementById("adminEmail").value.trim();
-        const password = document.getElementById("adminPassword").value;
-        const btn = document.getElementById("adminSubmitBtn");
-        setButtonLoading(btn, true, "SECURE LOGIN", "SIGNING IN…");
+        const mobile = document.getElementById("mobileInput").value.replace(/\D/g, "").slice(0, 10);
+        if (!/^[6-9]\d{9}$/.test(mobile)) { showErr("Enter a valid 10-digit Indian mobile number."); return; }
+        const resendBtn = document.getElementById("resendOtpBtn");
+        resendBtn.disabled = true;
         try {
-          const res = await fetch(apiBase + "/api/auth/staff/login", {
+          const res = await apiFetch("/api/auth/farmer/send-otp", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ email, password }),
+            headers: apiHeaders(),
+            body: JSON.stringify({ mobile_number: mobile }),
           });
           const data = await res.json().catch(() => ({}));
-          if (!res.ok) throw new Error(data.error || "Invalid credentials.");
-          loginCard.classList.add("success-dissolve");
-          showOk(data.must_change_password
-            ? "First-login security: please change your initial password before accessing Master Admin controls."
-            : "Admin authentication successful.");
+          if (!res.ok || !data.success) throw new Error(extractApiError(data, res.status, "send_otp"));
+          startResendCountdown(data.resend_after_seconds || 60);
+          showOk(`New OTP sent to +91 ${mobile}. Valid for 5 minutes.`);
         } catch (err) {
-          showErr(err.message || "Unable to reach authentication server.");
-        } finally {
-          setButtonLoading(btn, false, "SECURE LOGIN");
-        }
-      });
-
-      document.getElementById("forgotPwdBtn").addEventListener("click", async () => {
-        const email = document.getElementById("adminEmail").value.trim();
-        if (!email.includes("@")) { showErr("Enter your Admin email ID first to request a password reset."); return; }
-        try {
-          const res = await fetch(apiBase + "/api/auth/staff/request-password-reset", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ email }),
-          });
-          const data = await res.json().catch(() => ({}));
-          showOk(data.message || "Password reset request registered.");
-        } catch {
-          showErr("Unable to reach authentication server.");
+          resendBtn.disabled = false;
+          showErr(err.message || "Unable to resend OTP.");
         }
       });
 
@@ -1271,6 +1306,8 @@
         deferredPrompt = null;
         document.getElementById("installBtn").style.display = "none";
       });
+
+      checkPwaBackendHealth();
 
       if ("serviceWorker" in navigator) {
         navigator.serviceWorker.register("./sw.js").catch(() => {});

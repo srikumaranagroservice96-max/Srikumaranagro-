@@ -109,8 +109,9 @@ export function expressReqToWebRequest(req, stripPrefixes = ['/v1/api', '/api'],
   }
   const method = String(req.method || 'GET').toUpperCase();
   const headers = new Headers();
+  const skipHeaders = new Set(['content-length', 'transfer-encoding', 'connection', 'keep-alive', 'accept-encoding']);
   for (const [k, v] of Object.entries(req.headers || {})) {
-    if (v === undefined) continue;
+    if (v === undefined || skipHeaders.has(k.toLowerCase())) continue;
     headers.set(k, Array.isArray(v) ? v.join(', ') : String(v));
   }
   let body;

@@ -4,7 +4,7 @@
 - **PostgreSQL:** 1 GB
 - **Storage:** 1 GB (3 private buckets: `bill-pdfs`, `payment-receipts`, `farmer-documents`)
 - **Bandwidth / Egress:** 5 GB / month
-- **Serverless Functions:** Up to 10 (this app deploys **5**: `api`, `health`, `credit-reminder`, `push-send`, `whatsapp-service`)
+- **Serverless Functions:** Up to 10 (this app deploys **10**: `api`, `health`, `api/health`, `api/auth/send-otp`, `api/auth/verify-otp`, `api/auth/refresh`, `api/auth/logout`, `credit-reminder`, `push-send`, `whatsapp-service`)
 - **Active Projects:** 1 active project per Free organization
 - **Auto-Pause:** Free projects pause after **7 days of inactivity** and can be unpaused in the Nhost Dashboard.
 

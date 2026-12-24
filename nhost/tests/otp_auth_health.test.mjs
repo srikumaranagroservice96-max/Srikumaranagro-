@@ -297,18 +297,119 @@ test('End-to-end Nhost health, MiniMoth SDK OTP session bridge, refresh rotation
     assert.equal(healthJson.includes('server-admin-secret'), false);
     assert.equal(healthJson.includes('test-hs256-jwt-secret-key-123456'), false);
 
-    // 2. Unregistered, pending, and rejected farmer checks
-    const unreg = await callRoute(app, 'POST', '/api/auth/send-otp', { body: { mobile_number: '9999999999' } });
-    assert.equal(unreg.status, 404);
-    assert.equal(unreg.body.code, 'FARMER_NOT_REGISTERED');
-
-    const pending = await callRoute(app, 'POST', '/api/auth/farmer/send-otp', { body: { mobile_number: '9876543211' } });
-    assert.equal(pending.status, 403);
-    assert.equal(pending.body.code, 'FARMER_PENDING_APPROVAL');
-
+    // 2. Open OTP login allows unregistered & pending farmers; only rejected/suspended are blocked
     const rejected = await callRoute(app, 'POST', '/api/auth/farmer/send-otp', { body: { mobile_number: '9876543212' } });
     assert.equal(rejected.status, 403);
     assert.equal(rejected.body.code, 'FARMER_REJECTED');
+
+    const pendingSent = await callRoute(app, 'POST', '/api/auth/farmer/send-otp', { body: { mobile_number: '9876543211' } });
+    assert.equal(pendingSent.status, 200);
+    assert.equal(pendingSent.body.success, true);
+    assert.equal(pendingSent.body.is_new_farmer, false);
+
+    // 2b. Brand-new unregistered farmer sends OTP, verifies, gets auto-registered with E.164 phone & no duplicate
+    const newMobile = '9876598765';
+    const newSent = await callRoute(app, 'POST', '/api/auth/send-otp', { body: { mobile_number: newMobile } });
+    assert.equal(newSent.status, 200);
+    assert.equal(newSent.body.success, true);
+    assert.equal(newSent.body.is_new_farmer, true);
+
+    mockVerifyBehavior = 'ok';
+    const newVerified = await callRoute(app, 'POST', '/api/auth/verify-otp', {
+      body: { mobile_number: newMobile, phone: `+91${newMobile}`, otp: '123456' },
+      clientInfo: 'skas-android/1.0',
+    });
+    assert.equal(newVerified.status, 200);
+    assert.equal(newVerified.body.is_new_farmer, true);
+    assert.equal(newVerified.body.requires_profile_completion, true);
+    assert.equal(newVerified.body.role, 'farmer');
+    assert.equal(newVerified.body.farmer.mobile_number, `+91${newMobile}`);
+    assert.equal(newVerified.body.farmer.phone_e164, `+91${newMobile}`);
+    assert.equal(newVerified.body.farmer.approval_status, 'new');
+    assert.equal(newVerified.body.farmer.is_approved, false);
+    assert.equal(newVerified.body.farmer.profile_completed, false);
+    assert.equal(newVerified.body.farmer.credit_limit, 0);
+    const createdFarmerId = newVerified.body.farmer.id;
+    const newFarmerToken = newVerified.body.access_token;
+
+    // Duplicate prevention: re-verifying same phone reuses the exact same farmer row
+    db.tables.get('otp_challenges').push({
+      id: 'dup-check-otp',
+      mobile_number: newMobile,
+      otp_hash: 'abc',
+      salt: 'provider:minimoth',
+      attempts: 0,
+      max_attempts: 5,
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
+      consumed_at: null,
+      created_at: new Date().toISOString(),
+    });
+    const repeatVerified = await callRoute(app, 'POST', '/api/auth/verify-otp', {
+      body: { mobile_number: newMobile, otp: '123456' },
+      clientInfo: 'skas-android/1.0',
+    });
+    assert.equal(repeatVerified.status, 200);
+    assert.equal(repeatVerified.body.is_new_farmer, false);
+    assert.equal(repeatVerified.body.farmer.id, createdFarmerId);
+    const matchingNewFarmers = db.tables.get('farmers').filter((f) => f.phone_e164 === `+91${newMobile}`);
+    assert.equal(matchingNewFarmers.length, 1);
+
+    // Incomplete profile validation rejects missing required fields
+    const incompleteProfile = await callRoute(app, 'PATCH', '/api/farmer/profile', {
+      token: newFarmerToken,
+      body: { full_name: 'Arun', complete_profile: true },
+    });
+    assert.equal(incompleteProfile.status, 400);
+
+    // Complete profile moves 'new' -> 'pending_review' and keeps farmer role isolated
+    const completedProfile = await callRoute(app, 'PATCH', '/api/farmer/profile', {
+      token: newFarmerToken,
+      body: {
+        full_name: 'Arun Kumar',
+        village: 'Gobichettipalayam',
+        block_taluk: 'Gobi',
+        district: 'Erode',
+        state: 'Tamil Nadu',
+        complete_profile: true,
+        approval_status: 'approved', // must be ignored by server allowlist
+        credit_limit: 999999, // must be ignored by server allowlist
+      },
+    });
+    assert.equal(completedProfile.status, 200);
+    assert.equal(completedProfile.body.profile_completed, true);
+    assert.equal(completedProfile.body.approval_status, 'pending_review');
+    assert.equal(completedProfile.body.is_approved, false);
+    assert.equal(completedProfile.body.credit_limit, 0);
+
+    // New farmer dashboard works with zero balance and empty billing records
+    const newDash = await callRoute(app, 'GET', '/api/farmer/dashboard?farmer_id=farmer-other-2', { token: newFarmerToken });
+    assert.equal(newDash.status, 200);
+    assert.equal(newDash.body.farmer.id, createdFarmerId);
+    assert.equal(newDash.body.account_summary.outstanding_credit, 0);
+    assert.equal(newDash.body.account_summary.total_purchases, 0);
+    assert.equal(newDash.body.account_summary.unpaid_bills_count, 0);
+
+    // New farmer can request a field visit
+    const fvRes = await callRoute(app, 'POST', '/api/farmer/field-visits', {
+      token: newFarmerToken,
+      body: { village: 'Gobi', district: 'Erode', crop_name: 'Turmeric', problem_description: 'Leaf spot' },
+    });
+    assert.equal(fvRes.status, 201);
+    assert.equal(fvRes.body.farmer_id, createdFarmerId);
+
+    // Unapproved farmer is blocked from business-verified actions (certificates, reward redemption)
+    const certBlocked = await callRoute(app, 'POST', '/api/farmer/certificates', { token: newFarmerToken, body: {} });
+    assert.equal(certBlocked.status, 403);
+    assert.equal(certBlocked.body.code, 'ADMIN_APPROVAL_REQUIRED');
+
+    const redeemBlocked = await callRoute(app, 'POST', '/api/farmer/rewards/redeem', { token: newFarmerToken, body: { reward_id: 'r1' } });
+    assert.equal(redeemBlocked.status, 403);
+    assert.equal(redeemBlocked.body.code, 'ADMIN_APPROVAL_REQUIRED');
+
+    // Clear new farmer sessions/challenges from mock tables before existing-farmer assertions
+    db.tables.set('otp_challenges', []);
+    db.tables.set('farmer_sessions', []);
+    sdkCalls.length = 0;
 
     // 3. Approved farmer OTP send hits @minimoth/sdk-node with E.164 phone
     const sent = await callRoute(app, 'POST', '/api/auth/send-otp', { body: { mobile_number: '+91 98765 43210' } });
@@ -432,12 +533,12 @@ test('End-to-end Nhost health, MiniMoth SDK OTP session bridge, refresh rotation
     assert.equal(expiredRes.status, 400);
     assert.equal(expiredRes.body.code, 'OTP_EXPIRED');
 
-    // 12. New farmer registration persists as pending, admin login rejects wrong pass, approves farmer, sends notification
+    // 12. New farmer registration persists as pending_review, admin login rejects wrong pass, approves farmer, sends notification
     const regReq = await callRoute(app, 'POST', '/api/auth/farmer/register-request', {
       body: { full_name: 'New Farmer', mobile_number: '9876500001', village: 'Erode', district: 'Erode' },
     });
     assert.equal(regReq.status, 201);
-    assert.equal(regReq.body.approval_status, 'pending');
+    assert.equal(regReq.body.approval_status, 'pending_review');
     const newFarmerId = regReq.body.farmer_id;
     assert.ok(newFarmerId);
 

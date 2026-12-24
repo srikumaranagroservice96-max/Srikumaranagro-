@@ -79,4 +79,19 @@ test('health.js and api.js fail honestly with 503 when Nhost env vars are absent
   const aRes = createMockRes();
   await apiFn({ method: 'GET', url: '/v1/api/health', headers: { host: 'local.nhost.run' } }, aRes);
   assert.equal(aRes.code, 503);
+
+  // Dedicated GET /v1/api/health handler must return HTTP 200 when operational
+  // and report separate statuses for functions, graphql, database, and otp_provider.
+  const { default: apiHealthFn } = await import('../functions/api/health.js');
+  const ahRes = createMockRes();
+  await apiHealthFn({ method: 'GET', url: '/v1/api/health', headers: { host: 'local.nhost.run' } }, ahRes);
+  assert.equal(ahRes.code, 200);
+  const ahJson = JSON.parse(ahRes.body.toString('utf8'));
+  assert.equal(ahJson.ok, false);
+  assert.equal(ahJson.services.functions.ok, true);
+  assert.equal(ahJson.services.graphql.ok, false);
+  assert.equal(ahJson.services.database.ok, false);
+  assert.equal(ahJson.services.otp_provider.configured, false);
+  assert.equal(ahJson.services.otp_provider.available, false);
+  assert.equal(ahJson.minimoth_configured, false);
 });

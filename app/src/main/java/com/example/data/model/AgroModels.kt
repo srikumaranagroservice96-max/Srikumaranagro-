@@ -111,13 +111,19 @@ data class Farmer(
     @Json(name = "mobile_number") val mobileNumber: String = "",
     val village: String = "",
     val district: String = "",
+    @Json(name = "block_taluk") val blockTaluk: String = "",
+    val state: String = "Tamil Nadu",
     @Json(name = "credit_limit") val creditLimit: Double = 0.0,
     @Json(name = "opening_balance") val openingBalance: Double = 0.0,
     @Json(name = "total_purchase") val totalPurchase: Double = 0.0,
     @Json(name = "total_paid") val totalPaid: Double = 0.0,
     @Json(name = "outstanding_balance") val outstandingBalance: Double = 0.0,
+    @Json(name = "approval_status") val approvalStatus: String = "approved",
     @Json(name = "is_approved") val isApproved: Boolean = true,
     @Json(name = "is_active") val isActive: Boolean = true,
+    @Json(name = "profile_completed") val profileCompleted: Boolean = true,
+    @Json(name = "phone_e164") val phoneE164: String? = null,
+    @Json(name = "phone_verified_at") val phoneVerifiedAt: String? = null,
     @Json(name = "whatsapp_consent") val whatsappConsent: Boolean = true,
     @Json(name = "payment_due_date") val paymentDueDate: String? = null,
     @Json(name = "credit_start_date") val creditStartDate: String? = null,
@@ -130,6 +136,10 @@ data class Farmer(
     @Json(name = "state_code") val stateCode: String = "",
 ) {
     val creditAvailable: Double get() = (creditLimit - outstandingBalance).coerceAtLeast(0.0)
+    val isPendingReview: Boolean
+        get() = !isApproved || approvalStatus.lowercase() in setOf("new", "pending", "pending_review")
+    val needsProfileCompletion: Boolean
+        get() = !profileCompleted || (approvalStatus.equals("new", ignoreCase = true) && fullName.trim().length < 2)
 }
 
 @JsonClass(generateAdapter = true)
@@ -365,8 +375,21 @@ data class AuthSessionResponse(
     val farmer: Farmer? = null,
     val staff: StaffUser? = null,
     @Json(name = "is_new_farmer") val isNewFarmer: Boolean = false,
+    @Json(name = "requires_profile_completion") val requiresProfileCompletion: Boolean = false,
     @Json(name = "must_change_password") val mustChangePassword: Boolean = false,
     val error: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class FarmerSelfProfileUpdateRequest(
+    @Json(name = "full_name") val fullName: String? = null,
+    val village: String? = null,
+    val district: String? = null,
+    @Json(name = "block_taluk") val blockTaluk: String? = null,
+    val state: String? = null,
+    @Json(name = "whatsapp_consent") val whatsappConsent: Boolean? = null,
+    val language: String? = null,
+    @Json(name = "complete_profile") val completeProfile: Boolean = false,
 )
 
 @JsonClass(generateAdapter = true)

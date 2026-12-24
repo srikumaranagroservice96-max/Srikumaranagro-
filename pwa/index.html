@@ -714,9 +714,62 @@
             <button type="button" class="link-btn" id="resendOtpBtn">Resend OTP</button>
           </div>
           <p id="loginFooterNote" style="font-size:12px; color:var(--muted); text-align:center; margin:14px 0 0; line-height:1.45;">
-            Registered farmers only. Staff &amp; Master Admin manage the business via the separate Admin Website.
+            New and existing farmers can verify their mobile number with OTP to sign in.
           </p>
         </form>
+
+        <!-- New Farmer Profile Completion (shown automatically for first-time OTP logins) -->
+        <form id="profileCompletionForm" style="display:none;">
+          <p id="completeProfileIntro" style="font-size:13px; color:var(--muted); margin:0 0 12px; line-height:1.45;"></p>
+          <div class="field">
+            <label for="pcName" id="pcNameLabel">Farmer Full Name *</label>
+            <input id="pcName" type="text" maxlength="80" placeholder="Enter your full name" required />
+          </div>
+          <div class="field">
+            <label for="pcVillage" id="pcVillageLabel">Village *</label>
+            <input id="pcVillage" type="text" maxlength="80" placeholder="Enter village" required />
+          </div>
+          <div class="field">
+            <label for="pcBlock" id="pcBlockLabel">Block / Taluk *</label>
+            <input id="pcBlock" type="text" maxlength="80" placeholder="Enter block or taluk" required />
+          </div>
+          <div class="field">
+            <label for="pcDistrict" id="pcDistrictLabel">District *</label>
+            <input id="pcDistrict" type="text" maxlength="80" placeholder="Enter district" required />
+          </div>
+          <div class="field">
+            <label for="pcState" id="pcStateLabel">State *</label>
+            <input id="pcState" type="text" maxlength="60" value="Tamil Nadu" placeholder="Enter state" required />
+          </div>
+          <button type="submit" class="btn-liquid btn-liquid-primary" id="pcSubmitBtn">
+            <span>SAVE &amp; OPEN DASHBOARD</span>
+          </button>
+          <button type="button" class="link-btn" id="pcSignOutBtn" style="width:100%; text-align:center; margin-top:8px;">Sign Out</button>
+        </form>
+
+        <!-- Authenticated Farmer Dashboard Summary -->
+        <div id="farmerDashboardCard" style="display:none;">
+          <div id="fdReviewBanner" style="display:none; background:#EFF6FF; color:#1E40AF; border:1px solid rgba(30,64,175,0.22); border-radius:12px; padding:10px 12px; font-size:12px; margin-bottom:12px; line-height:1.4;"></div>
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px;">
+            <div>
+              <div id="fdName" style="font-size:18px; font-weight:700; color:#14532D;"></div>
+              <div id="fdMeta" style="font-size:12px; color:var(--muted);"></div>
+            </div>
+            <span id="fdBadge" style="font-size:11px; font-weight:700; padding:4px 10px; border-radius:999px; background:#DCFCE7; color:#166534;"></span>
+          </div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:12px;">
+            <div style="background:#F0FDF4; border:1px solid rgba(22,101,52,0.16); border-radius:12px; padding:10px;">
+              <div id="fdBalLabel" style="font-size:11px; color:var(--muted);">Outstanding Balance</div>
+              <div id="fdBalVal" style="font-size:18px; font-weight:700; color:#14532D;">₹0.00</div>
+            </div>
+            <div style="background:#F0FDF4; border:1px solid rgba(22,101,52,0.16); border-radius:12px; padding:10px;">
+              <div id="fdCreditLabel" style="font-size:11px; color:var(--muted);">Credit Limit</div>
+              <div id="fdCreditVal" style="font-size:18px; font-weight:700; color:#14532D;">₹0.00</div>
+            </div>
+          </div>
+          <div id="fdBillsEmpty" style="font-size:12px; color:var(--muted); text-align:center; padding:10px; background:#F8FAFC; border-radius:10px; margin-bottom:12px;"></div>
+          <button type="button" class="link-btn" id="fdLogoutBtn" style="width:100%; text-align:center; color:#B91C1C; font-weight:600;">Sign Out</button>
+        </div>
       </div>
     </main>
   </section>
@@ -786,13 +839,37 @@
           `OTP: ${flag(mmAvailable, "READY", "UNAVAILABLE")}`,
         ].join(" · ");
       }
+      function renderBackendStatus(box, text, showRetry = true) {
+        if (!box) return;
+        if (!text) {
+          box.style.display = "none";
+          box.textContent = "";
+          return;
+        }
+        box.textContent = "";
+        const span = document.createElement("span");
+        span.textContent = text;
+        box.appendChild(span);
+        if (showRetry) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.id = "retryBackendHealthBtn";
+          btn.textContent = currentLang === "ta" ? "மீண்டும் முயற்சி" : "Retry Check";
+          btn.style.cssText = "display:inline-block;margin-left:8px;background:none;border:none;color:inherit;text-decoration:underline;font-weight:700;cursor:pointer;padding:2px 4px;font-size:inherit;";
+          btn.addEventListener("click", () => {
+            renderBackendStatus(box, currentLang === "ta" ? "இணைப்பு சரிபார்க்கப்படுகிறது..." : "Checking live backend connection...", false);
+            checkPwaBackendHealth().catch(() => {});
+          });
+          box.appendChild(btn);
+        }
+        box.style.display = "block";
+      }
       async function checkPwaBackendHealth() {
         const box = document.getElementById("backendStatusMsg");
         if (!box) return;
         const missing = getMissingMetaSettings();
         if (missing.length > 0) {
-          box.textContent = `CONFIGURATION_ERROR: Set ${missing.join(", ")} in index.html.`;
-          box.style.display = "block";
+          renderBackendStatus(box, `CONFIGURATION_ERROR: Set ${missing.join(", ")} in index.html.`);
           return;
         }
         try {
@@ -830,14 +907,11 @@
           });
           if (res.ok && (obj.ok === true || (obj.database_reachable === true && obj.schema_ready === true))) {
             if (mmConfigured === false) {
-              box.textContent = `OTP_NOT_CONFIGURED: Nhost is online, but MINIMOTH_API_KEY is not set in Nhost Dashboard Secrets. [${matrix}]`;
-              box.style.display = "block";
+              renderBackendStatus(box, `OTP_NOT_CONFIGURED: Nhost is online, but MINIMOTH_API_KEY is not set in Nhost Dashboard Secrets. [${matrix}]`);
             } else if (mmAvailable === false) {
-              box.textContent = `OTP_UNAVAILABLE: Nhost is online, but MiniMoth OTP provider is currently unreachable. [${matrix}]`;
-              box.style.display = "block";
+              renderBackendStatus(box, `OTP_UNAVAILABLE: Nhost is online, but MiniMoth OTP provider is currently unreachable. [${matrix}]`);
             } else {
-              box.style.display = "none";
-              box.textContent = "";
+              renderBackendStatus(box, "", false);
             }
           } else if (res.status === 404 || (res.status >= 500 && !data && /item not found/i.test(text))) {
             let summary = "";
@@ -847,31 +921,29 @@
                 probePwaSimpleOk(`https://${cleanSub}.storage.${cleanReg}.nhost.run/healthz`),
                 probePwaSimpleOk(`https://${cleanSub}.hasura.${cleanReg}.nhost.run/healthz`),
               ]);
-              summary = ` [${formatServiceMatrix({ authOk, graphqlOk: hasuraOk, dbOk: hasuraOk, fnOk: false, mmConfigured: null, mmAvailable: null })} · Storage: ${storageOk ? "OK" : "DOWN"}]`;
+              summary = ` [${formatServiceMatrix({ authOk, graphqlOk: hasuraOk, dbOk: null, fnOk: false, mmConfigured: null, mmAvailable: null })} · Storage: ${storageOk ? "OK" : "DOWN"}]`;
             }
-            box.textContent = `BACKEND_SERVICE_ERROR: Nhost Functions API (/v1/api/health) is not deployed yet (HTTP ${res.status})${summary}. Deploy nhost/functions/ to connect.`;
-            box.style.display = "block";
+            renderBackendStatus(box, `BACKEND_SERVICE_ERROR: Nhost Functions API (/v1/api/health) is not deployed yet (HTTP ${res.status})${summary}. Deploy nhost/functions/ to connect.`);
           } else if (res.status === 401 || res.status === 403 || code === "DATABASE_CREDENTIALS_MISSING" || code === "NHOST_AUTH_FAILED") {
-            box.textContent = `AUTHENTICATION_ERROR: ${errMsg || "Verify NHOST_ADMIN_SECRET and JWT configuration on Nhost."} [${matrix}]`;
-            box.style.display = "block";
+            renderBackendStatus(box, `AUTHENTICATION_ERROR: ${errMsg || "Verify NHOST_ADMIN_SECRET and JWT configuration on Nhost."} [${matrix}]`);
           } else if (code === "DATABASE_TIMEOUT" || code === "DATABASE_NETWORK_ERROR" || code === "DATABASE_REQUEST_FAILED") {
-            box.textContent = `CONNECTION_ERROR: ${errMsg || "Could not reach Nhost PostgreSQL via Hasura GraphQL."} [${matrix}]`;
-            box.style.display = "block";
+            renderBackendStatus(box, `CONNECTION_ERROR: ${errMsg || "Could not reach Nhost PostgreSQL via Hasura GraphQL."} [${matrix}]`);
+          } else if (code === "HEALTH_INIT_ERROR") {
+            renderBackendStatus(box, `BACKEND_SERVICE_ERROR: ${errMsg || "Nhost Functions initialization error."} [${matrix}]`);
           } else if (res.status >= 500 && !data) {
-            box.textContent = `BACKEND_SERVICE_ERROR: ${text.trim().slice(0, 160) || `Backend returned HTTP ${res.status}.`} [${matrix}]`;
-            box.style.display = "block";
+            renderBackendStatus(box, `BACKEND_SERVICE_ERROR: ${text.trim().slice(0, 160) || `Backend returned HTTP ${res.status}.`} [${matrix}]`);
           } else if (!obj.database_configured || obj.schema_ready === false || code === "SCHEMA_INCOMPLETE" || missingTables.length > 0) {
-            box.textContent = missingTables.length > 0
-              ? `CONFIGURATION_ERROR: Missing database tables: ${missingTables.slice(0, 5).join(", ")}. [${matrix}]`
-              : `CONFIGURATION_ERROR: ${errMsg || "Required database schema or Hasura permissions are incomplete."} [${matrix}]`;
-            box.style.display = "block";
+            renderBackendStatus(
+              box,
+              missingTables.length > 0
+                ? `CONFIGURATION_ERROR: Missing database tables: ${missingTables.slice(0, 5).join(", ")}. [${matrix}]`
+                : `CONFIGURATION_ERROR: ${errMsg || "Required database schema or Hasura permissions are incomplete."} [${matrix}]`,
+            );
           } else {
-            box.textContent = `CONNECTION_ERROR: ${errMsg || `Backend health returned HTTP ${res.status}.`} [${matrix}]`;
-            box.style.display = "block";
+            renderBackendStatus(box, `CONNECTION_ERROR: ${errMsg || `Backend health returned HTTP ${res.status}.`} [${matrix}]`);
           }
         } catch {
-          box.textContent = "CONNECTION_ERROR: Unable to reach Nhost Functions. Check internet connection and auto-pause wake-up.";
-          box.style.display = "block";
+          renderBackendStatus(box, "CONNECTION_ERROR: Unable to reach Nhost Functions. Check internet connection and auto-pause wake-up.");
         }
       }
       function toIndianE164(raw) {
@@ -1244,9 +1316,29 @@
           : "Valid for 5 minutes via WhatsApp / SMS.";
         if (changeBtn) changeBtn.textContent = isTamil ? "எண் மாற்று" : "Change Mobile";
         if (footerNote) footerNote.textContent = isTamil
-          ? "பதிவு செய்யப்பட்ட விவசாயிகளுக்கு மட்டுமே. நிர்வாகம் மற்றும் பணியாளர்கள் தனி நிர்வாக இணையதளத்தைப் பயன்படுத்தவும்."
-          : "Registered farmers only. Staff & Master Admin manage the business via the separate Admin Website.";
+          ? "புதிய மற்றும் பதிவு செய்த விவசாயிகள் அனைவரும் OTP மூலம் உள்நுழையலாம்."
+          : "New and existing farmers can verify their mobile number with OTP to sign in.";
         if (submitBtn && !authInFlight) setButtonLoading(submitBtn, false, idleSubmitLabel());
+        const pcNameLabel = document.getElementById("pcNameLabel");
+        const pcVillageLabel = document.getElementById("pcVillageLabel");
+        const pcBlockLabel = document.getElementById("pcBlockLabel");
+        const pcDistrictLabel = document.getElementById("pcDistrictLabel");
+        const pcStateLabel = document.getElementById("pcStateLabel");
+        const pcSubmitBtn = document.getElementById("pcSubmitBtn");
+        const pcSignOutBtn = document.getElementById("pcSignOutBtn");
+        const fdBalLabel = document.getElementById("fdBalLabel");
+        const fdCreditLabel = document.getElementById("fdCreditLabel");
+        const fdLogoutBtn = document.getElementById("fdLogoutBtn");
+        if (pcNameLabel) pcNameLabel.textContent = isTamil ? "விவசாயி முழு பெயர் *" : "Farmer Full Name *";
+        if (pcVillageLabel) pcVillageLabel.textContent = isTamil ? "கிராமம் *" : "Village *";
+        if (pcBlockLabel) pcBlockLabel.textContent = isTamil ? "வட்டம் / தாலுகா *" : "Block / Taluk *";
+        if (pcDistrictLabel) pcDistrictLabel.textContent = isTamil ? "மாவட்டம் *" : "District *";
+        if (pcStateLabel) pcStateLabel.textContent = isTamil ? "மாநிலம் *" : "State *";
+        if (pcSubmitBtn && !authInFlight) setButtonLoading(pcSubmitBtn, false, isTamil ? "சேமித்து தொடங்கவும்" : "SAVE & OPEN DASHBOARD");
+        if (pcSignOutBtn) pcSignOutBtn.textContent = isTamil ? "வெளியேறு" : "Sign Out";
+        if (fdBalLabel) fdBalLabel.textContent = isTamil ? "நிலுவை தொகை" : "Outstanding Balance";
+        if (fdCreditLabel) fdCreditLabel.textContent = isTamil ? "கடன் வரம்பு" : "Credit Limit";
+        if (fdLogoutBtn) fdLogoutBtn.textContent = isTamil ? "வெளியேறு" : "Sign Out";
         updateResendLabel();
       }
 
@@ -1481,6 +1573,7 @@
             if (!res.ok || !data.access_token) throw new Error(extractApiError(data, res.status, "verify_otp"));
             window.__skasSessionToken = data.access_token;
             let profile = data.farmer || null;
+            let needsProfile = Boolean(data.requires_profile_completion);
             try {
               const meRes = await apiFetch("/api/farmers/me", {
                 method: "GET",
@@ -1492,26 +1585,156 @@
                   profile = meData.farmer;
                   window.__skasFarmerProfile = profile;
                 }
+                if (typeof meData?.requires_profile_completion === "boolean") {
+                  needsProfile = meData.requires_profile_completion;
+                }
               }
-            } catch { /* profile fetch retried by app shell */ }
-            loginCard.classList.add("success-dissolve");
-            const farmerName = profile && profile.full_name ? String(profile.full_name).trim() : "";
-            const farmerCode = profile && profile.farmer_code ? ` (${String(profile.farmer_code).trim()})` : "";
-            showOk(
-              farmerName
-                ? (isTamil
-                  ? `வரவேற்கிறோம், ${farmerName}${farmerCode}. கணக்கு திறக்கப்படுகிறது…`
-                  : `Welcome, ${farmerName}${farmerCode}. Opening Sri Kumaran Agro Service…`)
-                : (isTamil
-                  ? "OTP சரிபார்க்கப்பட்டது. ஸ்ரீ குமரன் அக்ரோ சர்வீஸ் திறக்கப்படுகிறது…"
-                  : "Verified successfully. Opening Sri Kumaran Agro Service…")
-            );
+            } catch { /* profile fetch retried when dashboard loads */ }
+            if (profile && profile.profile_completed === false) needsProfile = true;
+            if (needsProfile) {
+              showProfileCompletion(profile || { mobile_number: e164 });
+            } else {
+              await showFarmerDashboard(profile);
+            }
           }
         } catch (err) {
           showErr(localizeErrorText(err.message || "Network error. Check backend configuration."));
         } finally {
           authInFlight = false;
           setButtonLoading(btn, false, idleSubmitLabel());
+        }
+      });
+
+      function fmtInr(v) {
+        const n = Number(v || 0);
+        return `₹${n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      }
+
+      function showProfileCompletion(profile) {
+        clearMsgs();
+        farmerForm.style.display = "none";
+        document.getElementById("farmerDashboardCard").style.display = "none";
+        document.getElementById("profileCompletionForm").style.display = "block";
+        const phone = (profile && (profile.phone_e164 || profile.mobile_number)) || "";
+        document.getElementById("completeProfileIntro").textContent = isTamil
+          ? `உங்கள் எண் (${phone}) சரிபார்க்கப்பட்டது. உங்கள் சுயவிவரத்தை பூர்த்தி செய்யவும்.`
+          : `Mobile verified (${phone}). Complete your profile to access your dashboard.`;
+        document.getElementById("pcName").value = (profile && profile.full_name) || "";
+        document.getElementById("pcVillage").value = (profile && profile.village) || "";
+        document.getElementById("pcBlock").value = (profile && profile.block_taluk) || "";
+        document.getElementById("pcDistrict").value = (profile && profile.district) || "";
+        document.getElementById("pcState").value = (profile && profile.state) || "Tamil Nadu";
+        syncOtpUiLanguage();
+      }
+
+      async function showFarmerDashboard(profile) {
+        clearMsgs();
+        farmerForm.style.display = "none";
+        document.getElementById("profileCompletionForm").style.display = "none";
+        document.getElementById("farmerDashboardCard").style.display = "block";
+        let f = profile || {};
+        let billCount = 0;
+        if (window.__skasSessionToken) {
+          try {
+            const dRes = await apiFetch("/api/farmer/dashboard", {
+              method: "GET",
+              headers: { ...apiHeaders(), Authorization: `Bearer ${window.__skasSessionToken}` },
+            }, 8000);
+            if (dRes.ok) {
+              const d = await dRes.json().catch(() => ({}));
+              if (d && d.farmer) f = d.farmer;
+              billCount = Number(d?.account_summary?.unpaid_bills_count || 0) + (d?.latest_bill ? 1 : 0);
+            }
+          } catch { /* show profile snapshot */ }
+        }
+        const status = String(f.approval_status || "").toLowerCase();
+        const isPending = f.is_approved === false || ["new", "pending", "pending_review"].includes(status);
+        document.getElementById("fdName").textContent = f.full_name || (isTamil ? "விவசாயி" : "Farmer");
+        document.getElementById("fdMeta").textContent = [
+          f.farmer_code || "",
+          [f.village, f.block_taluk, f.district].filter(Boolean).join(", "),
+        ].filter(Boolean).join(" • ");
+        const badge = document.getElementById("fdBadge");
+        if (isPending) {
+          badge.textContent = status === "new" ? (isTamil ? "புதியது" : "NEW") : (isTamil ? "பரிசீலனையில்" : "PENDING REVIEW");
+          badge.style.background = "#FEF3C7";
+          badge.style.color = "#92400E";
+        } else {
+          badge.textContent = isTamil ? "அங்கீகரிக்கப்பட்டது" : "APPROVED";
+          badge.style.background = "#DCFCE7";
+          badge.style.color = "#166534";
+        }
+        const reviewBanner = document.getElementById("fdReviewBanner");
+        if (isPending) {
+          reviewBanner.style.display = "block";
+          reviewBanner.textContent = isTamil
+            ? "உங்கள் கணக்கு நிர்வாகி பரிசீலனையில் உள்ளது. கடன் வசதி மற்றும் சான்றிதழ்கள் சரிபார்ப்பிற்குப் பிறகு திறக்கப்படும்."
+            : "Your profile is under admin review. Credit limits and official certificates unlock after verification.";
+        } else {
+          reviewBanner.style.display = "none";
+        }
+        document.getElementById("fdBalVal").textContent = fmtInr(f.outstanding_balance || 0);
+        document.getElementById("fdCreditVal").textContent = fmtInr(f.credit_limit || 0);
+        document.getElementById("fdBillsEmpty").textContent = billCount === 0
+          ? (isTamil ? "இன்னும் பில்கள் எதுவும் இல்லை. உங்களது புதிய வாங்குதல்கள் இங்கே தோன்றும்." : "No billing records yet. Your purchases and receipts will appear here.")
+          : (isTamil ? "உங்கள் பில் மற்றும் கணக்கு விவரங்கள் தயாராக உள்ளன." : "Billing records are synced with your account.");
+        syncOtpUiLanguage();
+      }
+
+      async function handleWebSignOut() {
+        await window.skasLogout();
+        window.__skasFarmerProfile = null;
+        otpSent = false;
+        resendSecondsLeft = 0;
+        if (resendTimer) clearInterval(resendTimer);
+        document.getElementById("profileCompletionForm").style.display = "none";
+        document.getElementById("farmerDashboardCard").style.display = "none";
+        farmerForm.style.display = "block";
+        document.getElementById("mobileInput").disabled = false;
+        document.getElementById("otpWrap").style.display = "none";
+        document.getElementById("otpActions").style.display = "none";
+        otpInput.value = "";
+        syncOtpBoxes();
+        clearMsgs();
+        syncOtpUiLanguage();
+      }
+      document.getElementById("pcSignOutBtn").addEventListener("click", handleWebSignOut);
+      document.getElementById("fdLogoutBtn").addEventListener("click", handleWebSignOut);
+
+      document.getElementById("profileCompletionForm").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        if (authInFlight || !window.__skasSessionToken) return;
+        clearMsgs();
+        const payload = {
+          full_name: document.getElementById("pcName").value.trim(),
+          village: document.getElementById("pcVillage").value.trim(),
+          block_taluk: document.getElementById("pcBlock").value.trim(),
+          district: document.getElementById("pcDistrict").value.trim(),
+          state: document.getElementById("pcState").value.trim(),
+          complete_profile: true,
+        };
+        if (payload.full_name.length < 2 || !payload.village || !payload.block_taluk || !payload.district || !payload.state) {
+          showErr(isTamil ? "அனைத்து தேவையான விவரங்களையும் நிரப்பவும்." : "Please fill in all required profile fields.");
+          return;
+        }
+        const pcBtn = document.getElementById("pcSubmitBtn");
+        authInFlight = true;
+        setButtonLoading(pcBtn, true, isTamil ? "சேமித்து தொடங்கவும்" : "SAVE & OPEN DASHBOARD", isTamil ? "சேமிக்கிறது…" : "SAVING…");
+        try {
+          const res = await apiFetch("/api/farmer/profile", {
+            method: "PATCH",
+            headers: { ...apiHeaders(), Authorization: `Bearer ${window.__skasSessionToken}` },
+            body: JSON.stringify(payload),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(extractApiError(data, res.status, "profile"));
+          window.__skasFarmerProfile = data;
+          await showFarmerDashboard(data);
+        } catch (err) {
+          showErr(localizeErrorText(err.message || "Unable to save profile."));
+        } finally {
+          authInFlight = false;
+          setButtonLoading(pcBtn, false, isTamil ? "சேமித்து தொடங்கவும்" : "SAVE & OPEN DASHBOARD");
         }
       });
 
@@ -1575,8 +1798,8 @@
         document.getElementById("installBtn").style.display = "none";
       });
 
-      checkPwaBackendHealth();
-      trySilentRefresh();
+      checkPwaBackendHealth().catch(() => {});
+      trySilentRefresh().catch(() => {});
 
       if ("serviceWorker" in navigator) {
         navigator.serviceWorker.register("./sw.js").catch(() => {});

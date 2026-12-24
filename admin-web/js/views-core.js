@@ -157,7 +157,7 @@ export async function renderFarmers(el, ctx) {
                   <td class="num">${fmtInr(f.credit_limit)}</td>
                   <td class="num ${Number(f.outstanding_balance) > 0 ? 'text-danger fw-600' : ''}">${fmtInr(f.outstanding_balance)}</td>
                   <td>
-                    ${!f.is_approved ? statusBadge('pending') : f.is_active ? statusBadge('active') : statusBadge('suspended')}
+                    ${!f.is_approved ? statusBadge(f.approval_status === 'new' ? 'new' : f.approval_status === 'pending_review' ? 'pending_review' : 'pending') : f.is_active ? statusBadge('active') : statusBadge('suspended')}
                     ${f.credit_status && f.credit_status !== 'active' ? ` ${statusBadge(f.credit_status)}` : ''}
                   </td>
                   <td>
@@ -241,7 +241,7 @@ export async function renderFarmers(el, ctx) {
             <div class="field"><label>Address</label><input class="input" name="address" value="${escHtml(f.address || '')}" /></div>
             <div class="field"><label>Reason (audit log)</label><input class="input" name="reason" placeholder="Profile correction" /></div>
           </div>
-          <label class="form-check"><input type="checkbox" name="is_approved" ${f.is_approved ? 'checked' : ''} /> Approved for Farmer App OTP Login</label>
+          <label class="form-check"><input type="checkbox" name="is_approved" ${f.is_approved ? 'checked' : ''} /> Verified &amp; Approved (Unlocks Credit &amp; Official Certificates)</label>
         </form>`,
       confirmText: 'Save Profile',
       onConfirm: async (root) => {
@@ -307,7 +307,7 @@ export async function renderFarmers(el, ctx) {
         method: 'PATCH',
         body: { is_approved: true, is_active: true, reason: 'Approved via Admin Website' },
       });
-      ctx.toast('Farmer approved for OTP login.');
+      ctx.toast('Farmer profile approved. Verified features are now enabled.');
       ctx.reload();
     });
   });
@@ -335,20 +335,21 @@ export async function renderApprovals(el, ctx) {
   el.innerHTML = `
     <div class="panel">
       <div class="panel-head">
-        <h3>Pending Farmer Approvals (${pending.length})</h3>
-        <span class="text-subtle">Farmers cannot request OTP login until approved here</span>
+        <h3>Farmer Profile Reviews (${pending.length})</h3>
+        <span class="text-subtle">New farmers can sign in via OTP and view their dashboard; approve here to unlock credit &amp; verified services</span>
       </div>
       <div class="table-wrap">
         ${pending.length ? `
           <table>
-            <thead><tr><th>Code</th><th>Name</th><th>Mobile</th><th>Location</th><th>Requested</th><th>Actions</th></tr></thead>
+            <thead><tr><th>Code</th><th>Name</th><th>Mobile</th><th>Location</th><th>Status</th><th>Joined</th><th>Actions</th></tr></thead>
             <tbody>
               ${pending.map((f) => `
                 <tr>
                   <td class="mono">${escHtml(f.farmer_code || '—')}</td>
-                  <td><strong>${escHtml(f.full_name)}</strong></td>
+                  <td><strong>${escHtml(f.full_name || 'Profile Incomplete')}</strong></td>
                   <td class="mono">${escHtml(f.mobile_number)}</td>
-                  <td>${escHtml(f.village || '—')}${f.district ? `, ${escHtml(f.district)}` : ''}</td>
+                  <td>${escHtml([f.village, f.block_taluk, f.district, f.state].filter(Boolean).join(', ') || '—')}</td>
+                  <td>${statusBadge(f.approval_status === 'new' ? 'new' : f.approval_status === 'pending_review' ? 'pending_review' : 'pending')}</td>
                   <td>${fmtDateTime(f.created_at)}</td>
                   <td>
                     <div class="actions-row">
@@ -386,7 +387,7 @@ export async function renderApprovals(el, ctx) {
         method: 'PATCH',
         body: { is_approved: true, is_active: true, reason: 'Approved via Admin Website' },
       });
-      ctx.toast('Farmer approved! They can now log in via OTP.');
+      ctx.toast('Farmer approved! Credit and verified services are now enabled.');
       ctx.reload();
     });
   });

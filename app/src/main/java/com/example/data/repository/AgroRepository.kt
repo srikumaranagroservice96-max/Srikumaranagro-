@@ -73,6 +73,9 @@ class AgroRepository {
         this.refreshHandle = refreshHandle?.takeIf { it.isNotBlank() }
     }
 
+    fun currentAccessToken(): String = accessToken.orEmpty()
+    fun currentRefreshHandle(): String? = refreshHandle
+
     fun clearSession() {
         accessToken = null
         refreshHandle = null
@@ -388,6 +391,10 @@ class AgroRepository {
     // Phase 2: Statement & WhatsApp Communication
     suspend fun loadFarmerStatement(): Result<com.example.data.model.FarmerStatementResponse> = guarded {
         service.getFarmerStatement()
+    }
+
+    suspend fun updateFarmerProfile(request: com.example.data.model.FarmerSelfProfileUpdateRequest): Result<Farmer> = guarded {
+        service.updateFarmerProfile(request)
     }
 
     suspend fun updateOwnWhatsAppConsent(consent: Boolean): Result<Farmer> = guarded {

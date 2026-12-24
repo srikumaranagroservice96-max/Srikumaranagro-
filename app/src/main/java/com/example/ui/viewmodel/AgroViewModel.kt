@@ -69,6 +69,7 @@ data class MainUiState(
     val otpChannel: String? = null,
     val otpDeliveryStatus: String? = null,
     val isCheckingOtpStatus: Boolean = false,
+    val requiresProfileCompletion: Boolean = false,
     // Farmer Data (strictly populated from real backend responses)
     val latestBill: Bill? = null,
     val bills: List<Bill> = emptyList(),
@@ -230,9 +231,11 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
         repository.setSessionCredentials(restored.token, restored.refreshHandle)
         if (restored.roleApi == "farmer" && restored.farmer != null) {
             val snap = offlineCache.loadFarmerSnapshot(restored.farmer.id)
+            val resolvedFarmer = snap?.farmer ?: restored.farmer
             _uiState.update {
                 it.copy(
-                    session = SessionState.FarmerSignedIn(snap?.farmer ?: restored.farmer),
+                    session = SessionState.FarmerSignedIn(resolvedFarmer),
+                    requiresProfileCompletion = resolvedFarmer.needsProfileCompletion,
                     bills = snap?.bills.orEmpty(),
                     payments = snap?.payments.orEmpty(),
                     farmerPassbook = snap?.passbook ?: com.example.data.model.FarmerPassbookResponse(),
@@ -394,6 +397,83 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun completeFarmerProfile(
+        fullName: String,
+        village: String,
+        district: String,
+        blockTaluk: String,
+        state: String,
+    ) {
+        saveFarmerProfile(fullName, village, district, blockTaluk, state, completeProfile = true)
+    }
+
+    fun updateFarmerProfile(
+        fullName: String,
+        village: String,
+        district: String,
+        blockTaluk: String,
+        state: String,
+    ) {
+        saveFarmerProfile(fullName, village, district, blockTaluk, state, completeProfile = false)
+    }
+
+    private fun saveFarmerProfile(
+        fullName: String,
+        village: String,
+        district: String,
+        blockTaluk: String,
+        state: String,
+        completeProfile: Boolean,
+    ) {
+        if (fullName.trim().length < 2) {
+            _uiState.update { it.copy(errorMessage = "Please enter your full name (at least 2 characters).") }
+            return
+        }
+        if (completeProfile && (village.isBlank() || district.isBlank() || blockTaluk.isBlank() || state.isBlank())) {
+            _uiState.update { it.copy(errorMessage = "Village, district, block/taluk, and state are required.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null, statusMessage = null) }
+            val req = com.example.data.model.FarmerSelfProfileUpdateRequest(
+                fullName = fullName.trim(),
+                village = village.trim(),
+                district = district.trim(),
+                blockTaluk = blockTaluk.trim(),
+                state = state.trim(),
+                completeProfile = completeProfile,
+            )
+            repository.updateFarmerProfile(req)
+                .onSuccess { updated ->
+                    val currentToken = repository.currentAccessToken()
+                    if (currentToken.isNotBlank()) {
+                        offlineCache.saveFarmerSession(currentToken, updated, repository.currentRefreshHandle())
+                    }
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            session = SessionState.FarmerSignedIn(updated),
+                            requiresProfileCompletion = updated.needsProfileCompletion,
+                            statusMessage = if (completeProfile) {
+                                "Welcome, ${updated.fullName}! Your farmer profile is saved."
+                            } else {
+                                "Profile updated successfully."
+                            },
+                        )
+                    }
+                    if (completeProfile) refreshFarmerAll()
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            errorMessage = err.message ?: "Unable to save profile.",
+                        )
+                    }
+                }
+        }
+    }
+
     private fun startOtpCountdown(seconds: Int) {
         otpTimerJob?.cancel()
         otpTimerJob = viewModelScope.launch {
@@ -444,6 +524,7 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
                         return@onSuccess
                     }
                     val farmer = resp.farmer
+                    val needsProfile = resp.requiresProfileCompletion || farmer.needsProfileCompletion
                     offlineCache.saveFarmerSession(
                         token = resp.accessToken,
                         farmer = farmer,
@@ -454,6 +535,7 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
                         it.copy(
                             isLoading = false,
                             session = SessionState.FarmerSignedIn(farmer),
+                            requiresProfileCompletion = needsProfile,
                             farmerTab = FarmerTab.HOME,
                             otpSent = false,
                             otpId = null,
@@ -464,7 +546,9 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
                             errorMessage = null,
                         )
                     }
-                    refreshFarmerAll()
+                    if (!needsProfile) {
+                        refreshFarmerAll()
+                    }
                 }
                 .onFailure { err ->
                     _uiState.update { it.copy(isLoading = false, errorMessage = err.message, statusMessage = null) }
@@ -775,6 +859,7 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
                                 _uiState.update {
                                     it.copy(
                                         session = SessionState.FarmerSignedIn(dash.farmer),
+                                        requiresProfileCompletion = dash.farmer.needsProfileCompletion,
                                         latestBill = dash.latestBill,
                                         farmerAccountSummary = dash.accountSummary,
                                     )

@@ -108,6 +108,18 @@ async function probeSimpleOk(url, timeoutMs = 5000) {
   }
 }
 
+function formatAdminServiceMatrix({ authOk, graphqlOk, dbOk, fnOk, mmConfigured, mmAvailable }) {
+  const flag = (v, ok = 'OK', bad = 'DOWN') => (v === true ? ok : v === false ? bad : '—');
+  return [
+    `Auth: ${flag(authOk)}`,
+    `GraphQL: ${flag(graphqlOk)}`,
+    `DB: ${flag(dbOk)}`,
+    `Functions: ${flag(fnOk, 'OK', 'NOT DEPLOYED')}`,
+    `MiniMoth: ${flag(mmConfigured, 'SET', 'UNSET')}`,
+    `OTP: ${flag(mmAvailable, 'READY', 'UNAVAILABLE')}`,
+  ].join(' · ');
+}
+
 export async function checkBackendHealth() {
   const missing = getMissingSettings();
   if (missing.length > 0) {
@@ -120,19 +132,39 @@ export async function checkBackendHealth() {
   }
   const cfg = getConfig();
   const timeoutMs = Math.min(cfg.timeoutMs || 10000, 10000);
-  try {
+  async function fetchHealth(url) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-    const res = await fetch(`${cfg.apiBaseUrl}/api/health`, {
-      cache: 'no-store',
-      headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' },
-      signal: ctrl.signal,
-    });
-    clearTimeout(timer);
-    const text = await res.text();
-    let d = null;
-    if (text) { try { d = JSON.parse(text); } catch { d = null; } }
+    try {
+      const res = await fetch(url, {
+        cache: 'no-store',
+        headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' },
+        signal: ctrl.signal,
+      });
+      const text = await res.text().catch(() => '');
+      let data = null;
+      if (text) { try { data = JSON.parse(text); } catch { data = null; } }
+      return { res, text, data };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  try {
+    let { res, text, data: d } = await fetchHealth(`${cfg.apiBaseUrl}/api/health`);
+    const primaryMissing = res.status === 404 || (res.status >= 500 && !d && /item not found/i.test(text));
+    const primaryMinimal = res.ok && d && typeof d === 'object' && !('database_reachable' in d) && !('services' in d);
+    if (primaryMissing || primaryMinimal) {
+      try {
+        const alt = await fetchHealth(`${cfg.apiBaseUrl}/health`);
+        const altMissing = alt.res.status === 404 || (alt.res.status >= 500 && !alt.data && /item not found/i.test(alt.text));
+        const altHasDetails = alt.data && typeof alt.data === 'object' && ('database_reachable' in alt.data || 'services' in alt.data);
+        if (!altMissing && (primaryMissing || altHasDetails)) {
+          ({ res, text, data: d } = alt);
+        }
+      } catch { /* retain primary result */ }
+    }
     const obj = d && typeof d === 'object' ? d : {};
+    const svcs = obj.services && typeof obj.services === 'object' ? obj.services : {};
     const code = String(obj.database_error_code || obj.error_code || '');
     const errMsg = String(obj.database_error || obj.error || obj.message || '');
     const missingTables = Array.isArray(obj.missing_tables) ? obj.missing_tables : [];
@@ -145,7 +177,8 @@ export async function checkBackendHealth() {
           probeSimpleOk(`https://${cfg.nhostSubdomain}.storage.${cfg.nhostRegion}.nhost.run/healthz`),
           probeSimpleOk(`https://${cfg.nhostSubdomain}.hasura.${cfg.nhostRegion}.nhost.run/healthz`),
         ]);
-        summary = ` [Auth: ${authOk ? 'OK' : 'DOWN'} · Storage: ${storageOk ? 'OK' : 'DOWN'} · Hasura/DB: ${hasuraOk ? 'OK' : 'DOWN'}]`;
+        const matrix = formatAdminServiceMatrix({ authOk, graphqlOk: hasuraOk, dbOk: null, fnOk: false, mmConfigured: null, mmAvailable: null });
+        summary = ` [${matrix} · Storage: ${storageOk ? 'OK' : 'DOWN'}]`;
       }
       return {
         connected: false,
@@ -154,28 +187,48 @@ export async function checkBackendHealth() {
         missing: [],
       };
     }
+    const mmConfigured = typeof obj.minimoth_configured === 'boolean'
+      ? obj.minimoth_configured
+      : (typeof svcs.otp_provider?.configured === 'boolean' ? svcs.otp_provider.configured : null);
+    const mmAvailable = typeof obj.minimoth_available === 'boolean'
+      ? obj.minimoth_available
+      : (typeof svcs.otp_provider?.available === 'boolean' ? svcs.otp_provider.available : null);
+    const matrix = formatAdminServiceMatrix({
+      authOk: typeof svcs.auth?.ok === 'boolean' ? svcs.auth.ok : null,
+      graphqlOk: typeof svcs.graphql?.ok === 'boolean' ? svcs.graphql.ok : null,
+      dbOk: typeof svcs.database?.ok === 'boolean' ? svcs.database.ok : (typeof obj.database_reachable === 'boolean' ? obj.database_reachable : null),
+      fnOk: typeof svcs.functions?.ok === 'boolean' ? svcs.functions.ok : (res.ok && Boolean(d)),
+      mmConfigured,
+      mmAvailable,
+    });
     if (res.status === 401 || res.status === 403 || code === 'DATABASE_CREDENTIALS_MISSING' || code === 'NHOST_AUTH_FAILED') {
-      return { connected: false, status: 'AUTHENTICATION_ERROR', detail: errMsg || 'Verify NHOST_ADMIN_SECRET and JWT configuration on Nhost.', missing: [] };
+      return { connected: false, status: 'AUTHENTICATION_ERROR', detail: `${errMsg || 'Verify NHOST_ADMIN_SECRET and JWT configuration on Nhost.'} [${matrix}]`, missing: [], services: obj.services || null };
     }
     if (code === 'DATABASE_TIMEOUT' || code === 'DATABASE_NETWORK_ERROR' || code === 'DATABASE_REQUEST_FAILED') {
-      return { connected: false, status: 'CONNECTION_ERROR', detail: errMsg || 'Could not reach Nhost PostgreSQL via Hasura GraphQL.', missing: [] };
+      return { connected: false, status: 'CONNECTION_ERROR', detail: `${errMsg || 'Could not reach Nhost PostgreSQL via Hasura GraphQL.'} [${matrix}]`, missing: [], services: obj.services || null };
     }
     if (res.status >= 500 && !d) {
-      return { connected: false, status: 'BACKEND_SERVICE_ERROR', detail: text.trim().slice(0, 160) || `Backend service error (HTTP ${res.status}).`, missing: [] };
+      return { connected: false, status: 'BACKEND_SERVICE_ERROR', detail: `${text.trim().slice(0, 160) || `Backend service error (HTTP ${res.status}).`} [${matrix}]`, missing: [], services: obj.services || null };
     }
-    if (code === 'GRAPHQL_ENDPOINT_MISSING') {
-      return { connected: false, status: 'BACKEND_SERVICE_ERROR', detail: errMsg || 'Nhost Hasura GraphQL service endpoint is unavailable.', missing: [] };
+    if (code === 'GRAPHQL_ENDPOINT_MISSING' || code === 'HEALTH_INIT_ERROR') {
+      return { connected: false, status: 'BACKEND_SERVICE_ERROR', detail: `${errMsg || 'Nhost backend service initialization error.'} [${matrix}]`, missing: [], services: obj.services || null };
     }
     if (!obj.database_configured || code === 'DATABASE_NOT_CONFIGURED' || code === 'SCHEMA_INCOMPLETE' || obj.schema_ready === false || missingTables.length > 0) {
       const detail = missingTables.length > 0
         ? `Required database tables missing: ${missingTables.slice(0, 5).join(', ')}. Apply nhost/migrations/ and nhost/metadata/.`
         : (errMsg || 'Required database schema or Hasura permissions are incomplete.');
-      return { connected: false, status: 'CONFIGURATION_ERROR', detail, missing: [] };
+      return { connected: false, status: 'CONFIGURATION_ERROR', detail: `${detail} [${matrix}]`, missing: [], services: obj.services || null };
     }
     if (res.ok && (obj.ok === true || (obj.database_reachable === true && obj.schema_ready === true))) {
+      if (mmConfigured === false) {
+        return { connected: true, status: 'OTP_NOT_CONFIGURED', detail: `Nhost is online, but MINIMOTH_API_KEY is not set in Nhost Dashboard Secrets. [${matrix}]`, missing: [], services: obj.services || null };
+      }
+      if (mmAvailable === false) {
+        return { connected: true, status: 'OTP_UNAVAILABLE', detail: `Nhost is online, but MiniMoth OTP provider is currently unreachable. [${matrix}]`, missing: [], services: obj.services || null };
+      }
       return { connected: true, status: 'CONNECTED', detail: `Connected to live Nhost backend (${obj.provider || 'nhost-postgres'}).`, missing: [], services: obj.services || null };
     }
-    return { connected: false, status: 'CONNECTION_ERROR', detail: errMsg || `Unexpected health response (HTTP ${res.status}).`, missing: [] };
+    return { connected: false, status: 'CONNECTION_ERROR', detail: `${errMsg || `Unexpected health response (HTTP ${res.status}).`} [${matrix}]`, missing: [], services: obj.services || null };
   } catch {
     return { connected: false, status: 'CONNECTION_ERROR', detail: 'Unable to reach Nhost Functions. Check internet connection, CORS, and auto-pause wake-up.', missing: [] };
   }
@@ -360,8 +413,8 @@ export function statusBadge(status) {
   if (['active', 'approved', 'paid', 'confirmed', 'completed', 'resolved', 'sent', 'delivered'].includes(s)) {
     return `<span class="badge badge-green">${escHtml(status)}</span>`;
   }
-  if (['partial', 'pending', 'requested', 'under_review', 'assigned', 'visit_scheduled', 'queued', 'low'].includes(s)) {
-    return `<span class="badge badge-amber">${escHtml(status)}</span>`;
+  if (['partial', 'new', 'pending', 'pending_review', 'requested', 'under_review', 'assigned', 'visit_scheduled', 'queued', 'low'].includes(s)) {
+    return `<span class="badge badge-amber">${escHtml(String(status).replace(/_/g, ' '))}</span>`;
   }
   if (['cancelled', 'rejected', 'overdue', 'unpaid', 'failed', 'suspended', 'inactive', 'out', 'on_hold', 'disabled'].includes(s)) {
     return `<span class="badge badge-red">${escHtml(status)}</span>`;

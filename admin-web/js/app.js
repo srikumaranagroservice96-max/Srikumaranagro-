@@ -388,21 +388,34 @@ async function runBackendHealthCheck() {
   if (!box) return;
   box.className = 'alert alert-warning';
   box.textContent = 'Checking live backend connection…';
-  const res = await checkBackendHealth();
-  if (res.connected) {
-    box.className = 'alert alert-warning hidden';
+  try {
+    const res = await checkBackendHealth();
+    if (res.status === 'CONNECTED') {
+      box.className = 'alert alert-warning hidden';
+      box.textContent = '';
+      return;
+    }
+    const isWarn = res.status === 'CONFIGURATION_ERROR' || res.status === 'OTP_NOT_CONFIGURED' || res.status === 'OTP_UNAVAILABLE';
+    box.className = isWarn ? 'alert alert-warning' : 'alert alert-error';
     box.textContent = '';
-  } else {
-    box.className = res.status === 'BACKEND NOT CONFIGURED' || res.status === 'DATABASE NOT CONFIGURED'
-      ? 'alert alert-warning'
-      : 'alert alert-error';
-    box.textContent = `${res.status}: ${res.detail}`;
+    const msg = document.createElement('span');
+    msg.textContent = `${res.status}: ${res.detail} `;
+    const retryBtn = document.createElement('button');
+    retryBtn.type = 'button';
+    retryBtn.textContent = 'Retry Check';
+    retryBtn.style.cssText = 'background:none;border:none;color:inherit;text-decoration:underline;font-weight:700;cursor:pointer;padding:0 4px;';
+    retryBtn.addEventListener('click', () => { runBackendHealthCheck().catch(() => {}); });
+    box.appendChild(msg);
+    box.appendChild(retryBtn);
+  } catch {
+    box.className = 'alert alert-error';
+    box.textContent = 'CONNECTION_ERROR: Unable to check backend status. Refresh or retry.';
   }
 }
 
 async function init() {
   bindEvents();
-  runBackendHealthCheck();
+  runBackendHealthCheck().catch(() => {});
 
   // Handle secure password reset link query parameters
   const params = new URLSearchParams(window.location.search);

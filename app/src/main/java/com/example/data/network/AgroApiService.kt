@@ -129,6 +129,9 @@ interface AgroApiService {
     @GET("farmer/statement")
     suspend fun getFarmerStatement(): com.example.data.model.FarmerStatementResponse
 
+    @PATCH("farmer/profile")
+    suspend fun updateFarmerProfile(@Body request: com.example.data.model.FarmerSelfProfileUpdateRequest): Farmer
+
     @PATCH("farmer/whatsapp-consent")
     suspend fun updateOwnWhatsAppConsent(@Body request: com.example.data.model.UpdateWhatsAppConsentRequest): Farmer
 

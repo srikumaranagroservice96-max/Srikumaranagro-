@@ -125,7 +125,8 @@ object BackendHealthClassifier {
             val serviceSummary = buildList {
                 authHealthy?.let { add("Auth: ${if (it) "OK" else "DOWN"}") }
                 storageHealthy?.let { add("Storage: ${if (it) "OK" else "DOWN"}") }
-                hasuraHealthy?.let { add("Hasura/DB: ${if (it) "OK" else "DOWN"}") }
+                hasuraHealthy?.let { add("GraphQL: ${if (it) "OK" else "DOWN"}") }
+                add("DB: —")
                 add("Functions: NOT DEPLOYED")
             }.joinToString(" · ")
             val detail = when (hasuraHealthy) {
@@ -210,7 +211,9 @@ object BackendHealthClassifier {
             )
         }
 
-        if (errorCode.equals("GRAPHQL_ENDPOINT_MISSING", ignoreCase = true)) {
+        if (errorCode.equals("GRAPHQL_ENDPOINT_MISSING", ignoreCase = true) ||
+            errorCode.equals("HEALTH_INIT_ERROR", ignoreCase = true)
+        ) {
             return BackendHealthResult(
                 status = BackendHealthStatus.FUNCTION_NOT_DEPLOYED,
                 title = BackendHealthStatus.FUNCTION_NOT_DEPLOYED.displayLabel,
@@ -220,7 +223,7 @@ object BackendHealthClassifier {
                 schemaReady = false,
                 functionsHealthy = fnOk,
                 authHealthy = authOk,
-                graphqlHealthy = false,
+                graphqlHealthy = if (errorCode.equals("GRAPHQL_ENDPOINT_MISSING", ignoreCase = true)) false else graphqlOk,
                 databaseHealthy = dbOk,
                 miniMothAvailable = miniMothAvail,
             )
@@ -538,6 +541,13 @@ class ApiClient(private val tokenProvider: () -> String?) {
                 status = BackendHealthStatus.NETWORK_ERROR,
                 title = BackendHealthStatus.NETWORK_ERROR.displayLabel,
                 detail = "Unable to connect to the Nhost Functions backend. Check internet connection and NHOST_SUBDOMAIN / NHOST_REGION.",
+            )
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            BackendHealthResult(
+                status = BackendHealthStatus.NETWORK_ERROR,
+                title = BackendHealthStatus.NETWORK_ERROR.displayLabel,
+                detail = "Unable to complete backend health check. Tap Retry Check to try again.",
             )
         }
     }

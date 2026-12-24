@@ -74,6 +74,7 @@ import com.example.ui.screens.FarmerMoreMenuDialog
 import com.example.ui.screens.FarmerNotificationsScreen
 import com.example.ui.screens.FarmerPassbookScreen
 import com.example.ui.screens.FarmerPayNowScreen
+import com.example.ui.screens.FarmerProfileCompletionScreen
 import com.example.ui.screens.FarmerProfileScreen
 import com.example.ui.screens.FarmerQrIdScreen
 import com.example.ui.screens.FarmerRewardsScreen
@@ -185,7 +186,17 @@ class MainActivity : ComponentActivity() {
                     }
 
                     is SessionState.FarmerSignedIn -> {
-                        when (uiState.activeFarmerOverlay) {
+                        if (uiState.requiresProfileCompletion) {
+                            FarmerProfileCompletionScreen(
+                                farmer = session.farmer,
+                                language = uiState.language,
+                                isLoading = uiState.isLoading,
+                                errorMessage = uiState.errorMessage,
+                                onToggleLanguage = vm::toggleLanguage,
+                                onSubmitProfile = vm::completeFarmerProfile,
+                                onSignOut = vm::signOut,
+                            )
+                        } else when (uiState.activeFarmerOverlay) {
                             FarmerOverlay.REWARDS -> Box(
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -292,6 +303,7 @@ class MainActivity : ComponentActivity() {
                                     vm.submitFarmerPaymentIntent(amt, mode, utr, note)
                                 },
                                 onToggleWhatsAppConsent = vm::updateOwnWhatsAppConsent,
+                                onUpdateProfile = vm::updateFarmerProfile,
                                 onOpenRewards = { vm.setFarmerOverlay(FarmerOverlay.REWARDS) },
                                 onOpenPassbook = { vm.setFarmerOverlay(FarmerOverlay.PASSBOOK) },
                                 onOpenQrId = { vm.setFarmerOverlay(FarmerOverlay.QR_ID) },
@@ -468,6 +480,7 @@ private fun FarmerShell(
     onSubmitVisit: (String, String, String, String, String, String, String, () -> Unit) -> Unit,
     onSubmitPaymentIntent: (Double, String, String, String) -> Unit,
     onToggleWhatsAppConsent: (Boolean) -> Unit,
+    onUpdateProfile: (String, String, String, String, String) -> Unit,
     onOpenRewards: () -> Unit,
     onOpenPassbook: () -> Unit,
     onOpenQrId: () -> Unit,
@@ -551,7 +564,7 @@ private fun FarmerShell(
                         FarmerTabContent(
                             farmer, uiState, onSelectTab, onToggleLanguage, onRefresh, onSelectBill,
                             onFetchBillVerifyCode, onVerifyBillCode, onSubmitVisit, onSubmitPaymentIntent,
-                            onToggleWhatsAppConsent, onOpenRewards, onOpenPassbook, onOpenQrId,
+                            onToggleWhatsAppConsent, onUpdateProfile, onOpenRewards, onOpenPassbook, onOpenQrId,
                             onOpenCertificates, onOpenNotifications, { showMoreMenu = true },
                             openWhatsAppSupport, onSignOut,
                         )
@@ -602,7 +615,7 @@ private fun FarmerShell(
                         FarmerTabContent(
                             farmer, uiState, onSelectTab, onToggleLanguage, onRefresh, onSelectBill,
                             onFetchBillVerifyCode, onVerifyBillCode, onSubmitVisit, onSubmitPaymentIntent,
-                            onToggleWhatsAppConsent, onOpenRewards, onOpenPassbook, onOpenQrId,
+                            onToggleWhatsAppConsent, onUpdateProfile, onOpenRewards, onOpenPassbook, onOpenQrId,
                             onOpenCertificates, onOpenNotifications, { showMoreMenu = true },
                             openWhatsAppSupport, onSignOut,
                         )
@@ -678,6 +691,7 @@ private fun FarmerTabContent(
     onSubmitVisit: (String, String, String, String, String, String, String, () -> Unit) -> Unit,
     onSubmitPaymentIntent: (Double, String, String, String) -> Unit,
     onToggleWhatsAppConsent: (Boolean) -> Unit,
+    onUpdateProfile: (String, String, String, String, String) -> Unit,
     onOpenRewards: () -> Unit,
     onOpenPassbook: () -> Unit,
     onOpenQrId: () -> Unit,
@@ -739,6 +753,7 @@ private fun FarmerTabContent(
             uiState = uiState,
             onToggleLanguage = onToggleLanguage,
             onToggleWhatsAppConsent = onToggleWhatsAppConsent,
+            onUpdateProfile = onUpdateProfile,
             onSignOut = onSignOut,
         )
     }

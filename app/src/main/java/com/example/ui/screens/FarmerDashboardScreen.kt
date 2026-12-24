@@ -280,6 +280,56 @@ fun FarmerDashboardScreen(
             }
         }
 
+        // Open Farmer OTP Onboarding: non-blocking review banner for new / pending-review farmers
+        if (farmer.isPendingReview) {
+            item {
+                val isTamil = uiState.language == com.example.data.model.AppLanguage.TAMIL
+                Surface(
+                    color = StatusInfoBg,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, StatusInfoText.copy(alpha = 0.30f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .testTag("farmer_pending_review_banner"),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(14.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.VerifiedUser,
+                            contentDescription = "Account Under Review",
+                            tint = StatusInfoText,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isTamil) {
+                                    "கணக்கு நிர்வாகி பரிசீலனையில் உள்ளது"
+                                } else {
+                                    "Profile Under Admin Review"
+                                },
+                                style = MaterialTheme.typography.titleSmall,
+                                color = StatusInfoText,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = if (isTamil) {
+                                    "உங்கள் டாஷ்போர்டு தயாராக உள்ளது. கடன் வசதி மற்றும் சான்றிதழ்கள் நிர்வாகி சரிபார்ப்பிற்குப் பிறகு திறக்கப்படும்."
+                                } else {
+                                    "Your dashboard and field visits are active. Credit limit and official certificates unlock after admin verification."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StatusInfoText,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // Primary Outstanding Balance Highlight Card
         item {
             Card(

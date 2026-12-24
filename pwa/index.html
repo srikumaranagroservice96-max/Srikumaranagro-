@@ -680,7 +680,7 @@
 
       <div class="glass-card" id="loginCard">
         <div class="role-tabs" role="heading" aria-level="2">
-          <div class="role-tab active" style="cursor:default; grid-column:1/-1; width:100%;">Farmer Login</div>
+          <div class="role-tab active" id="farmerLoginHeader" style="cursor:default; grid-column:1/-1; width:100%;">Farmer Login</div>
         </div>
 
         <div id="backendStatusMsg" class="msg err" role="status" style="display:none; background:#FEF3C7; color:#78350F; border:1px solid rgba(245,158,11,0.45);"></div>
@@ -690,11 +690,11 @@
         <!-- Real Backend Farmer OTP Flow -->
         <form id="farmerForm">
           <div class="field">
-            <label for="mobileInput">Mobile Number (+91)</label>
+            <label for="mobileInput" id="mobileLabel">Mobile Number (+91)</label>
             <input id="mobileInput" type="tel" inputmode="numeric" maxlength="10" placeholder="Enter 10-digit mobile number" required />
           </div>
           <div class="field" id="otpWrap" style="display:none;">
-            <label for="otpInput">6-Digit Verification Code</label>
+            <label for="otpInput" id="otpLabel">6-Digit Verification Code</label>
             <div class="otp-stage" id="otpStage">
               <input id="otpInput" class="otp-hidden-input" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" aria-label="Enter 6-digit OTP" />
               <div class="otp-box"></div>
@@ -704,6 +704,7 @@
               <div class="otp-box"></div>
               <div class="otp-box"></div>
             </div>
+            <p id="otpDeliveryHint" style="font-size:12px; color:var(--muted); text-align:center; margin:8px 0 0; line-height:1.4;">Valid for 5 minutes via WhatsApp / SMS.</p>
           </div>
           <button type="submit" class="btn-liquid btn-liquid-primary" id="farmerSubmitBtn">
             <span>SEND OTP</span>
@@ -712,7 +713,7 @@
             <button type="button" class="link-btn" id="changeMobileBtn">Change Mobile</button>
             <button type="button" class="link-btn" id="resendOtpBtn">Resend OTP</button>
           </div>
-          <p style="font-size:12px; color:var(--muted); text-align:center; margin:14px 0 0; line-height:1.45;">
+          <p id="loginFooterNote" style="font-size:12px; color:var(--muted); text-align:center; margin:14px 0 0; line-height:1.45;">
             Registered farmers only. Staff &amp; Master Admin manage the business via the separate Admin Website.
           </p>
         </form>
@@ -746,58 +747,139 @@
         if (!cleanReg) missing.push("skas-nhost-region");
         return missing.length ? missing : ["skas-api-base"];
       }
+      async function probePwaSimpleOk(url, timeoutMs = 5000) {
+        try {
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+          const res = await fetch(url, { cache: "no-store", signal: ctrl.signal });
+          clearTimeout(timer);
+          return res.ok;
+        } catch {
+          return false;
+        }
+      }
+      async function fetchJsonSafe(url, timeoutMs = 8000) {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+        try {
+          const res = await fetch(url, {
+            cache: "no-store",
+            headers: { Accept: "application/json", "Cache-Control": "no-cache" },
+            signal: ctrl.signal,
+          });
+          const text = await res.text().catch(() => "");
+          let data = null;
+          if (text) { try { data = JSON.parse(text); } catch { data = null; } }
+          return { res, text, data };
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      function formatServiceMatrix({ authOk, graphqlOk, dbOk, fnOk, mmConfigured, mmAvailable }) {
+        const flag = (v, ok = "OK", bad = "DOWN") => (v === true ? ok : v === false ? bad : "—");
+        return [
+          `Auth: ${flag(authOk)}`,
+          `GraphQL: ${flag(graphqlOk)}`,
+          `DB: ${flag(dbOk)}`,
+          `Functions: ${flag(fnOk, "OK", "NOT DEPLOYED")}`,
+          `MiniMoth: ${flag(mmConfigured, "SET", "UNSET")}`,
+          `OTP: ${flag(mmAvailable, "READY", "UNAVAILABLE")}`,
+        ].join(" · ");
+      }
       async function checkPwaBackendHealth() {
         const box = document.getElementById("backendStatusMsg");
         if (!box) return;
         const missing = getMissingMetaSettings();
         if (missing.length > 0) {
-          box.textContent = `BACKEND NOT CONFIGURED: Set ${missing.join(", ")} in index.html.`;
+          box.textContent = `CONFIGURATION_ERROR: Set ${missing.join(", ")} in index.html.`;
           box.style.display = "block";
           return;
         }
         try {
-          const ctrl = new AbortController();
-          const timer = setTimeout(() => ctrl.abort(), 8000);
-          const res = await fetch(`${apiBase}/api/health`, {
-            headers: { Accept: "application/json" },
-            signal: ctrl.signal,
-          });
-          clearTimeout(timer);
-          const text = await res.text().catch(() => "");
-          let data = null;
-          if (text) { try { data = JSON.parse(text); } catch { data = null; } }
+          let { res, text, data } = await fetchJsonSafe(`${apiBase}/api/health`, 8000);
+          const missingFn = res.status === 404 || (res.status >= 500 && !data && /item not found/i.test(text));
+          const isMinimal = res.ok && data && typeof data === "object" && !("database_reachable" in data) && !("services" in data);
+          if (missingFn || isMinimal) {
+            try {
+              const alt = await fetchJsonSafe(`${apiBase}/health`, 8000);
+              const altMissing = alt.res.status === 404 || (alt.res.status >= 500 && !alt.data && /item not found/i.test(alt.text));
+              const altHasDetails = alt.data && typeof alt.data === "object" && ("database_reachable" in alt.data || "services" in alt.data);
+              if (!altMissing && (missingFn || altHasDetails)) {
+                ({ res, text, data } = alt);
+              }
+            } catch { /* retain primary result */ }
+          }
           const obj = data && typeof data === "object" ? data : {};
+          const svcs = obj.services && typeof obj.services === "object" ? obj.services : {};
           const code = obj.database_error_code || obj.error_code || "";
           const errMsg = obj.database_error || obj.error || obj.message || "";
           const missingTables = Array.isArray(obj.missing_tables) ? obj.missing_tables : [];
+          const mmConfigured = typeof obj.minimoth_configured === "boolean"
+            ? obj.minimoth_configured
+            : (typeof svcs.otp_provider?.configured === "boolean" ? svcs.otp_provider.configured : null);
+          const mmAvailable = typeof obj.minimoth_available === "boolean"
+            ? obj.minimoth_available
+            : (typeof svcs.otp_provider?.available === "boolean" ? svcs.otp_provider.available : null);
+          const matrix = formatServiceMatrix({
+            authOk: typeof svcs.auth?.ok === "boolean" ? svcs.auth.ok : null,
+            graphqlOk: typeof svcs.graphql?.ok === "boolean" ? svcs.graphql.ok : null,
+            dbOk: typeof svcs.database?.ok === "boolean" ? svcs.database.ok : (typeof obj.database_reachable === "boolean" ? obj.database_reachable : null),
+            fnOk: typeof svcs.functions?.ok === "boolean" ? svcs.functions.ok : (res.ok && data ? true : false),
+            mmConfigured,
+            mmAvailable,
+          });
           if (res.ok && (obj.ok === true || (obj.database_reachable === true && obj.schema_ready === true))) {
-            box.style.display = "none";
-            box.textContent = "";
+            if (mmConfigured === false) {
+              box.textContent = `OTP_NOT_CONFIGURED: Nhost is online, but MINIMOTH_API_KEY is not set in Nhost Dashboard Secrets. [${matrix}]`;
+              box.style.display = "block";
+            } else if (mmAvailable === false) {
+              box.textContent = `OTP_UNAVAILABLE: Nhost is online, but MiniMoth OTP provider is currently unreachable. [${matrix}]`;
+              box.style.display = "block";
+            } else {
+              box.style.display = "none";
+              box.textContent = "";
+            }
           } else if (res.status === 404 || (res.status >= 500 && !data && /item not found/i.test(text))) {
-            box.textContent = `BACKEND SERVICE ERROR: Nhost Functions API (/v1/api/health) is not deployed yet (HTTP ${res.status}). Deploy nhost/functions/ to connect.`;
+            let summary = "";
+            if (cleanSub && cleanReg) {
+              const [authOk, storageOk, hasuraOk] = await Promise.all([
+                probePwaSimpleOk(`https://${cleanSub}.auth.${cleanReg}.nhost.run/v1/healthz`),
+                probePwaSimpleOk(`https://${cleanSub}.storage.${cleanReg}.nhost.run/healthz`),
+                probePwaSimpleOk(`https://${cleanSub}.hasura.${cleanReg}.nhost.run/healthz`),
+              ]);
+              summary = ` [${formatServiceMatrix({ authOk, graphqlOk: hasuraOk, dbOk: hasuraOk, fnOk: false, mmConfigured: null, mmAvailable: null })} · Storage: ${storageOk ? "OK" : "DOWN"}]`;
+            }
+            box.textContent = `BACKEND_SERVICE_ERROR: Nhost Functions API (/v1/api/health) is not deployed yet (HTTP ${res.status})${summary}. Deploy nhost/functions/ to connect.`;
             box.style.display = "block";
           } else if (res.status === 401 || res.status === 403 || code === "DATABASE_CREDENTIALS_MISSING" || code === "NHOST_AUTH_FAILED") {
-            box.textContent = `AUTHENTICATION ERROR: ${errMsg || "Verify NHOST_ADMIN_SECRET and JWT configuration on Nhost."}`;
+            box.textContent = `AUTHENTICATION_ERROR: ${errMsg || "Verify NHOST_ADMIN_SECRET and JWT configuration on Nhost."} [${matrix}]`;
             box.style.display = "block";
           } else if (code === "DATABASE_TIMEOUT" || code === "DATABASE_NETWORK_ERROR" || code === "DATABASE_REQUEST_FAILED") {
-            box.textContent = `CONNECTION ERROR: ${errMsg || "Could not reach Nhost PostgreSQL via Hasura GraphQL."}`;
+            box.textContent = `CONNECTION_ERROR: ${errMsg || "Could not reach Nhost PostgreSQL via Hasura GraphQL."} [${matrix}]`;
             box.style.display = "block";
           } else if (res.status >= 500 && !data) {
-            box.textContent = `BACKEND SERVICE ERROR: ${text.trim().slice(0, 160) || `Backend returned HTTP ${res.status}.`}`;
+            box.textContent = `BACKEND_SERVICE_ERROR: ${text.trim().slice(0, 160) || `Backend returned HTTP ${res.status}.`} [${matrix}]`;
             box.style.display = "block";
           } else if (!obj.database_configured || obj.schema_ready === false || code === "SCHEMA_INCOMPLETE" || missingTables.length > 0) {
             box.textContent = missingTables.length > 0
-              ? `CONFIGURATION ERROR: Missing database tables: ${missingTables.slice(0, 5).join(", ")}.`
-              : `CONFIGURATION ERROR: ${errMsg || "Required database schema or Hasura permissions are incomplete."}`;
+              ? `CONFIGURATION_ERROR: Missing database tables: ${missingTables.slice(0, 5).join(", ")}. [${matrix}]`
+              : `CONFIGURATION_ERROR: ${errMsg || "Required database schema or Hasura permissions are incomplete."} [${matrix}]`;
             box.style.display = "block";
           } else {
-            box.textContent = `CONNECTION ERROR: ${errMsg || `Backend health returned HTTP ${res.status}.`}`;
+            box.textContent = `CONNECTION_ERROR: ${errMsg || `Backend health returned HTTP ${res.status}.`} [${matrix}]`;
             box.style.display = "block";
           }
         } catch {
-          box.textContent = "CONNECTION ERROR: Unable to reach Nhost Functions. Check internet connection and auto-pause wake-up.";
+          box.textContent = "CONNECTION_ERROR: Unable to reach Nhost Functions. Check internet connection and auto-pause wake-up.";
           box.style.display = "block";
         }
+      }
+      function toIndianE164(raw) {
+        const digits = String(raw || "").replace(/\D/g, "");
+        const ten = digits.length === 12 && digits.startsWith("91")
+          ? digits.slice(2)
+          : (digits.length === 11 && digits.startsWith("0") ? digits.slice(1) : digits);
+        return /^[6-9]\d{9}$/.test(ten) ? `+91${ten}` : "";
       }
       function apiHeaders() {
         return { "Content-Type": "application/json", "x-client-info": "skas-pwa/1.0" };
@@ -813,7 +895,12 @@
         const timer = setTimeout(() => ctrl.abort(), timeoutMs);
         try {
           const mergedHeaders = { ...apiHeaders(), ...(options.headers || {}) };
-          return await fetch(apiBase + path, { ...options, headers: mergedHeaders, signal: ctrl.signal });
+          return await fetch(apiBase + path, {
+            credentials: "include",
+            ...options,
+            headers: mergedHeaders,
+            signal: ctrl.signal,
+          });
         } catch (err) {
           if (err && err.name === "AbortError") {
             throw new Error("Server response timed out. Please retry in a few seconds.");
@@ -1124,6 +1211,45 @@
         showView("landingView");
       }, reduced || alreadySeen ? 180 : 4100);
 
+      let resendSecondsLeft = 0;
+      function idleSubmitLabel() {
+        if (otpSent) return isTamil ? "OTP சரிபார்க்கவும்" : "VERIFY OTP";
+        return isTamil ? "OTP அனுப்பவும்" : "SEND OTP";
+      }
+      function loadingSubmitLabel() {
+        if (otpSent) return isTamil ? "சரிபார்க்கிறது…" : "VERIFYING…";
+        return isTamil ? "OTP அனுப்புகிறது…" : "SENDING OTP…";
+      }
+      function updateResendLabel() {
+        const btn = document.getElementById("resendOtpBtn");
+        if (!btn) return;
+        const base = isTamil ? "OTP மீண்டும் அனுப்பு" : "Resend OTP";
+        btn.textContent = resendSecondsLeft > 0 ? `${base} (${resendSecondsLeft}s)` : base;
+      }
+      function syncOtpUiLanguage() {
+        const header = document.getElementById("farmerLoginHeader");
+        const mobileLabel = document.getElementById("mobileLabel");
+        const mobileEl = document.getElementById("mobileInput");
+        const otpLabel = document.getElementById("otpLabel");
+        const otpHint = document.getElementById("otpDeliveryHint");
+        const changeBtn = document.getElementById("changeMobileBtn");
+        const footerNote = document.getElementById("loginFooterNote");
+        const submitBtn = document.getElementById("farmerSubmitBtn");
+        if (header) header.textContent = isTamil ? "விவசாயி உள்நுழைவு" : "Farmer Login";
+        if (mobileLabel) mobileLabel.textContent = isTamil ? "கைபேசி எண் (+91)" : "Mobile Number (+91)";
+        if (mobileEl) mobileEl.placeholder = isTamil ? "10 இலக்க கைபேசி எண்" : "Enter 10-digit mobile number";
+        if (otpLabel) otpLabel.textContent = isTamil ? "6 இலக்க OTP குறியீடு" : "6-Digit Verification Code";
+        if (otpHint) otpHint.textContent = isTamil
+          ? "WhatsApp / SMS வழியாக அனுப்பப்பட்டது • 5 நிமிடம் செல்லுபடியாகும்."
+          : "Valid for 5 minutes via WhatsApp / SMS.";
+        if (changeBtn) changeBtn.textContent = isTamil ? "எண் மாற்று" : "Change Mobile";
+        if (footerNote) footerNote.textContent = isTamil
+          ? "பதிவு செய்யப்பட்ட விவசாயிகளுக்கு மட்டுமே. நிர்வாகம் மற்றும் பணியாளர்கள் தனி நிர்வாக இணையதளத்தைப் பயன்படுத்தவும்."
+          : "Registered farmers only. Staff & Master Admin manage the business via the separate Admin Website.";
+        if (submitBtn && !authInFlight) setButtonLoading(submitBtn, false, idleSubmitLabel());
+        updateResendLabel();
+      }
+
       function toggleLang() {
         isTamil = !isTamil;
         const label = isTamil ? "EN" : "தமிழ்";
@@ -1135,6 +1261,7 @@
         document.getElementById("loginSubtitle").textContent = isTamil
           ? "உங்கள் நம்பகமான விவசாய வணிக தளம்."
           : "Your trusted agriculture business platform.";
+        syncOtpUiLanguage();
       }
       document.getElementById("langToggleBtn").addEventListener("click", toggleLang);
       document.getElementById("langToggleLoginBtn").addEventListener("click", toggleLang);
@@ -1172,6 +1299,15 @@
         });
       }
       otpInput.addEventListener("input", syncOtpBoxes);
+      otpInput.addEventListener("paste", (e) => {
+        const pasted = (e.clipboardData || window.clipboardData)?.getData("text") || "";
+        const digits = pasted.replace(/\D/g, "").slice(0, 6);
+        if (digits) {
+          e.preventDefault();
+          otpInput.value = digits;
+          syncOtpBoxes();
+        }
+      });
       otpInput.addEventListener("focus", syncOtpBoxes);
       otpInput.addEventListener("blur", syncOtpBoxes);
       document.getElementById("otpStage").addEventListener("click", () => otpInput.focus());
@@ -1185,14 +1321,49 @@
 
       function startResendCountdown(seconds) {
         const btn = document.getElementById("resendOtpBtn");
-        let left = seconds;
+        resendSecondsLeft = seconds;
         btn.disabled = true;
+        updateResendLabel();
         if (resendTimer) clearInterval(resendTimer);
         resendTimer = setInterval(() => {
-          left -= 1;
-          if (left <= 0) { clearInterval(resendTimer); btn.disabled = false; btn.textContent = "Resend OTP"; }
-          else { btn.textContent = `Resend OTP (${left}s)`; }
+          resendSecondsLeft -= 1;
+          if (resendSecondsLeft <= 0) {
+            resendSecondsLeft = 0;
+            clearInterval(resendTimer);
+            btn.disabled = false;
+          }
+          updateResendLabel();
         }, 1000);
+      }
+
+      function localizeErrorText(msg) {
+        if (!isTamil || !msg) return msg;
+        const lower = msg.toLowerCase();
+        if (lower.includes("not registered")) {
+          return "இந்த கைபேசி எண் பதிவு செய்யப்படவில்லை. புதிய விவசாயி அனுமதி கோரிக்கையை சமர்ப்பிக்கவும்.";
+        }
+        if (lower.includes("pending approval")) {
+          return "உங்கள் கணக்கு நிர்வாகி அனுமதிக்காக காத்திருக்கிறது. அனுமதி கிடைத்த பின் உள்நுழையலாம்.";
+        }
+        if (lower.includes("rejected")) {
+          return "உங்கள் விவசாயி பதிவு கோரிக்கை நிராகரிக்கப்பட்டுள்ளது. ஸ்ரீ குமரன் அக்ரோ சர்வீஸை தொடர்பு கொள்ளவும்.";
+        }
+        if (lower.includes("inactive") || lower.includes("suspended")) {
+          return "உங்கள் விவசாயி கணக்கு தற்போது செயல்படவில்லை. ஸ்ரீ குமரன் அக்ரோ சர்வீஸை தொடர்பு கொள்ளவும்.";
+        }
+        if (lower.includes("expired")) {
+          return "OTP காலாவதியாகிவிட்டது. புதிய 6 இலக்க OTP குறியீட்டை மீண்டும் கோரவும்.";
+        }
+        if (lower.includes("invalid otp") || lower.includes("incorrect otp") || lower.includes("wrong otp")) {
+          return "தவறான OTP குறியீடு. 6 இலக்க குறியீட்டை சரிபார்த்து மீண்டும் முயற்சிக்கவும்.";
+        }
+        if (lower.includes("too many") || lower.includes("rate limit") || lower.includes("wait ")) {
+          return "அதிக முயற்சிகள் செய்யப்பட்டுள்ளன. சிறிது நேரம் கழித்து மீண்டும் முயற்சிக்கவும்.";
+        }
+        if (lower.includes("timeout") || lower.includes("network") || lower.includes("unreachable")) {
+          return "இணைய இணைப்பு பிழை அல்லது சேவையகம் பதிலளிக்கவில்லை. மீண்டும் முயற்சிக்கவும்.";
+        }
+        return msg;
       }
 
       function extractApiError(data, status, context) {
@@ -1202,41 +1373,81 @@
         if (status === 401 && isGateway) {
           return `Backend gateway rejected the request (${msg}). Verify skas-api-base and backend authentication configuration.`;
         }
-        if (msg) return msg;
+        if (msg) return localizeErrorText(msg);
         if (status === 401) {
-          if (context === "verify_otp") return "Incorrect OTP code. Please check the 6-digit code and try again.";
+          if (context === "verify_otp") return isTamil
+            ? "தவறான OTP குறியீடு. 6 இலக்க குறியீட்டை சரிபார்த்து மீண்டும் முயற்சிக்கவும்."
+            : "Incorrect OTP code. Please check the 6-digit code and try again.";
           if (context === "admin_login") return "Invalid admin email or password.";
           if (context === "send_otp") return "Unable to authorize OTP request with the backend server. Check skas-api-base and server deployment.";
           return "Request was not authorized by the server (401).";
         }
         if (status === 403) return context === "send_otp" || context === "verify_otp"
-          ? "This farmer account is pending approval or inactive. Please contact Sri Kumaran Agro Service."
+          ? (isTamil
+            ? "இந்த விவசாயி கணக்கு அனுமதிக்காக காத்திருக்கிறது அல்லது செயல்படவில்லை. ஸ்ரீ குமரன் அக்ரோ சர்வீஸை தொடர்பு கொள்ளவும்."
+            : "This farmer account is pending approval or inactive. Please contact Sri Kumaran Agro Service.")
           : "Access denied or account is inactive.";
         if (status === 404) return context === "send_otp" || context === "verify_otp"
-          ? "This mobile number is not registered. Please submit a New Farmer Request Approval."
+          ? (isTamil
+            ? "இந்த கைபேசி எண் பதிவு செய்யப்படவில்லை. Android செயலியில் புதிய விவசாயி அனுமதி கோரிக்கையை சமர்ப்பிக்கவும்."
+            : "This mobile number is not registered. Please submit a New Farmer Request Approval in the mobile app.")
           : "Authentication endpoint was not found. Check skas-api-base URL.";
-        if (status === 429) return "Too many attempts. Please wait and try again.";
-        if (status >= 500) return "OTP service is temporarily unavailable. Please try again shortly.";
+        if (status === 429) return isTamil
+          ? "அதிக முயற்சிகள் செய்யப்பட்டுள்ளன. சிறிது நேரம் கழித்து மீண்டும் முயற்சிக்கவும்."
+          : "Too many attempts. Please wait and try again.";
+        if (status >= 500) return isTamil
+          ? "OTP சேவை தற்காலிகமாக கிடைக்கவில்லை. சிறிது நேரம் கழித்து மீண்டும் முயற்சிக்கவும்."
+          : "OTP service is temporarily unavailable. Please try again shortly.";
         return `Request failed (${status}). Please try again.`;
       }
 
       document.getElementById("mobileInput").addEventListener("input", () => { if (errorMsg.classList.contains("show")) clearMsgs(); });
       document.getElementById("otpInput").addEventListener("input", () => { if (errorMsg.classList.contains("show")) clearMsgs(); });
 
-      // Real Backend Farmer OTP Flow
+      // Real Backend Farmer OTP Flow (Official MiniMoth SDK + HttpOnly refresh cookie)
+      let authInFlight = false;
+      async function trySilentRefresh() {
+        if (!isApiConfigured) return;
+        try {
+          const res = await apiFetch("/api/auth/refresh", { method: "POST", headers: apiHeaders(), body: "{}" }, 8000);
+          if (!res.ok) return;
+          const data = await res.json().catch(() => ({}));
+          if (data && data.access_token) {
+            window.__skasSessionToken = data.access_token;
+          }
+        } catch { /* user remains signed out until OTP login */ }
+      }
+      window.skasLogout = async function () {
+        const token = window.__skasSessionToken || "";
+        window.__skasSessionToken = null;
+        try {
+          await apiFetch("/api/auth/logout", {
+            method: "POST",
+            headers: token ? { ...apiHeaders(), Authorization: `Bearer ${token}` } : apiHeaders(),
+            body: "{}",
+          }, 8000);
+        } catch { /* local session cleared regardless */ }
+      };
+
       farmerForm.addEventListener("submit", async (e) => {
         e.preventDefault();
+        if (authInFlight) return;
         clearMsgs();
         const mobile = document.getElementById("mobileInput").value.replace(/\D/g, "").slice(0, 10);
-        if (!/^[6-9]\d{9}$/.test(mobile)) { showErr("Enter a valid 10-digit Indian mobile number."); return; }
+        const e164 = toIndianE164(mobile);
+        if (!e164) {
+          showErr(isTamil ? "சரியான 10 இலக்க இந்திய கைபேசி எண்ணை உள்ளிடவும்." : "Enter a valid 10-digit Indian mobile number.");
+          return;
+        }
         const btn = document.getElementById("farmerSubmitBtn");
-        setButtonLoading(btn, true, otpSent ? "CONTINUE" : "SEND OTP", otpSent ? "VERIFYING…" : "SENDING OTP…");
+        authInFlight = true;
+        setButtonLoading(btn, true, idleSubmitLabel(), loadingSubmitLabel());
         try {
           if (!otpSent) {
-            const res = await apiFetch("/api/auth/farmer/send-otp", {
+            const res = await apiFetch("/api/auth/send-otp", {
               method: "POST",
               headers: apiHeaders(),
-              body: JSON.stringify({ mobile_number: mobile }),
+              body: JSON.stringify({ mobile_number: mobile, phone: e164 }),
             });
             const data = await res.json().catch(() => ({}));
             if (!res.ok || !data.success) throw new Error(extractApiError(data, res.status, "send_otp"));
@@ -1244,67 +1455,110 @@
             document.getElementById("mobileInput").disabled = true;
             document.getElementById("otpWrap").style.display = "block";
             document.getElementById("otpActions").style.display = "flex";
-            setButtonLoading(btn, false, "CONTINUE");
+            setButtonLoading(btn, false, idleSubmitLabel());
             startResendCountdown(data.resend_after_seconds || 60);
             showOk(
-              data.provider === "minimoth"
-                ? `OTP sent to +91 ${mobile} via MiniMoth (WhatsApp / SMS fallback). Valid for 5 minutes.`
-                : `OTP sent to +91 ${mobile}.`
+              isTamil
+                ? `${e164} எண்ணிற்கு OTP அனுப்பப்பட்டுள்ளது. 5 நிமிடம் செல்லுபடியாகும்.`
+                : data.provider === "minimoth"
+                  ? `OTP sent to ${e164} via MiniMoth (WhatsApp / SMS fallback). Valid for 5 minutes.`
+                  : `OTP sent to ${e164}.`
             );
             otpInput.focus();
             syncOtpBoxes();
             return;
           } else {
             const otp = otpInput.value.replace(/\D/g, "").slice(0, 6);
-            if (otp.length !== 6) throw new Error("Enter the 6-digit verification code.");
-            const res = await apiFetch("/api/auth/farmer/verify-otp", {
+            if (otp.length !== 6) {
+              throw new Error(isTamil ? "6 இலக்க OTP குறியீட்டை உள்ளிடவும்." : "Enter the 6-digit verification code.");
+            }
+            const res = await apiFetch("/api/auth/verify-otp", {
               method: "POST",
               headers: apiHeaders(),
-              body: JSON.stringify({ mobile_number: mobile, otp }),
+              body: JSON.stringify({ mobile_number: mobile, phone: e164, otp }),
             });
             const data = await res.json().catch(() => ({}));
             if (!res.ok || !data.access_token) throw new Error(extractApiError(data, res.status, "verify_otp"));
             window.__skasSessionToken = data.access_token;
+            let profile = data.farmer || null;
+            try {
+              const meRes = await apiFetch("/api/farmers/me", {
+                method: "GET",
+                headers: { ...apiHeaders(), Authorization: `Bearer ${data.access_token}` },
+              }, 8000);
+              if (meRes.ok) {
+                const meData = await meRes.json().catch(() => ({}));
+                if (meData && meData.farmer) {
+                  profile = meData.farmer;
+                  window.__skasFarmerProfile = profile;
+                }
+              }
+            } catch { /* profile fetch retried by app shell */ }
             loginCard.classList.add("success-dissolve");
-            showOk("Verified successfully. Opening Sri Kumaran Agro Service…");
+            const farmerName = profile && profile.full_name ? String(profile.full_name).trim() : "";
+            const farmerCode = profile && profile.farmer_code ? ` (${String(profile.farmer_code).trim()})` : "";
+            showOk(
+              farmerName
+                ? (isTamil
+                  ? `வரவேற்கிறோம், ${farmerName}${farmerCode}. கணக்கு திறக்கப்படுகிறது…`
+                  : `Welcome, ${farmerName}${farmerCode}. Opening Sri Kumaran Agro Service…`)
+                : (isTamil
+                  ? "OTP சரிபார்க்கப்பட்டது. ஸ்ரீ குமரன் அக்ரோ சர்வீஸ் திறக்கப்படுகிறது…"
+                  : "Verified successfully. Opening Sri Kumaran Agro Service…")
+            );
           }
         } catch (err) {
-          showErr(err.message || "Network error. Check backend configuration.");
+          showErr(localizeErrorText(err.message || "Network error. Check backend configuration."));
         } finally {
-          setButtonLoading(btn, false, otpSent ? "CONTINUE" : "SEND OTP");
+          authInFlight = false;
+          setButtonLoading(btn, false, idleSubmitLabel());
         }
       });
 
       document.getElementById("changeMobileBtn").addEventListener("click", () => {
         otpSent = false;
+        resendSecondsLeft = 0;
         if (resendTimer) clearInterval(resendTimer);
         document.getElementById("mobileInput").disabled = false;
         document.getElementById("otpWrap").style.display = "none";
         document.getElementById("otpActions").style.display = "none";
         otpInput.value = "";
         syncOtpBoxes();
-        setButtonLoading(document.getElementById("farmerSubmitBtn"), false, "SEND OTP");
+        setButtonLoading(document.getElementById("farmerSubmitBtn"), false, idleSubmitLabel());
+        updateResendLabel();
         clearMsgs();
       });
       document.getElementById("resendOtpBtn").addEventListener("click", async () => {
+        if (authInFlight) return;
         clearMsgs();
         const mobile = document.getElementById("mobileInput").value.replace(/\D/g, "").slice(0, 10);
-        if (!/^[6-9]\d{9}$/.test(mobile)) { showErr("Enter a valid 10-digit Indian mobile number."); return; }
+        const e164 = toIndianE164(mobile);
+        if (!e164) {
+          showErr(isTamil ? "சரியான 10 இலக்க இந்திய கைபேசி எண்ணை உள்ளிடவும்." : "Enter a valid 10-digit Indian mobile number.");
+          return;
+        }
         const resendBtn = document.getElementById("resendOtpBtn");
         resendBtn.disabled = true;
+        authInFlight = true;
         try {
-          const res = await apiFetch("/api/auth/farmer/send-otp", {
+          const res = await apiFetch("/api/auth/send-otp", {
             method: "POST",
             headers: apiHeaders(),
-            body: JSON.stringify({ mobile_number: mobile }),
+            body: JSON.stringify({ mobile_number: mobile, phone: e164 }),
           });
           const data = await res.json().catch(() => ({}));
           if (!res.ok || !data.success) throw new Error(extractApiError(data, res.status, "send_otp"));
           startResendCountdown(data.resend_after_seconds || 60);
-          showOk(`New OTP sent to +91 ${mobile}. Valid for 5 minutes.`);
+          showOk(
+            isTamil
+              ? `${e164} எண்ணிற்கு புதிய OTP அனுப்பப்பட்டது. 5 நிமிடம் செல்லுபடியாகும்.`
+              : `New OTP sent to ${e164}. Valid for 5 minutes.`
+          );
         } catch (err) {
           resendBtn.disabled = false;
-          showErr(err.message || "Unable to resend OTP.");
+          showErr(localizeErrorText(err.message || "Unable to resend OTP."));
+        } finally {
+          authInFlight = false;
         }
       });
 
@@ -1322,6 +1576,7 @@
       });
 
       checkPwaBackendHealth();
+      trySilentRefresh();
 
       if ("serviceWorker" in navigator) {
         navigator.serviceWorker.register("./sw.js").catch(() => {});

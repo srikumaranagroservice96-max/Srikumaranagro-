@@ -74,17 +74,28 @@ class SecureOfflineCache(context: Context) {
     }.getOrNull()
 
     // ─── Encrypted Session Persistence ───────────────────────────────────────
-    fun saveFarmerSession(token: String, farmer: Farmer) {
+    fun saveFarmerSession(token: String, farmer: Farmer, refreshHandle: String? = null) {
         val currentId = prefs.getString("session_account_id", null)
         if (currentId != null && currentId != farmer.id) {
             clearSensitiveData()
         }
-        prefs.edit()
+        val editor = prefs.edit()
             .putString("session_role", "farmer")
             .putString("session_account_id", farmer.id)
             .putString("session_token_enc", encrypt(token))
             .putString("session_farmer_enc", encrypt(farmerAdapter.toJson(farmer)))
-            .apply()
+        if (!refreshHandle.isNullOrBlank()) {
+            editor.putString("session_refresh_handle_enc", encrypt(refreshHandle))
+        }
+        editor.apply()
+    }
+
+    fun updateFarmerTokens(token: String, refreshHandle: String? = null) {
+        val editor = prefs.edit().putString("session_token_enc", encrypt(token))
+        if (!refreshHandle.isNullOrBlank()) {
+            editor.putString("session_refresh_handle_enc", encrypt(refreshHandle))
+        }
+        editor.apply()
     }
 
     fun saveStaffSession(token: String, staff: StaffUser, roleApi: String) {
@@ -97,12 +108,14 @@ class SecureOfflineCache(context: Context) {
             .putString("session_account_id", staff.id)
             .putString("session_token_enc", encrypt(token))
             .putString("session_staff_enc", encrypt(staffAdapter.toJson(staff)))
+            .remove("session_refresh_handle_enc")
             .apply()
     }
 
     data class RestoredSession(
         val roleApi: String,
         val token: String,
+        val refreshHandle: String? = null,
         val farmer: Farmer? = null,
         val staff: StaffUser? = null,
     )
@@ -115,7 +128,8 @@ class SecureOfflineCache(context: Context) {
             val f = decrypt(prefs.getString("session_farmer_enc", null))?.let {
                 runCatching { farmerAdapter.fromJson(it) }.getOrNull()
             } ?: return null
-            RestoredSession("farmer", token, farmer = f)
+            val rh = decrypt(prefs.getString("session_refresh_handle_enc", null))?.takeIf { it.isNotBlank() }
+            RestoredSession("farmer", token, refreshHandle = rh, farmer = f)
         } else {
             val st = decrypt(prefs.getString("session_staff_enc", null))?.let {
                 runCatching { staffAdapter.fromJson(it) }.getOrNull()

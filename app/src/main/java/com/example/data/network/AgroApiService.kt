@@ -32,15 +32,18 @@ import retrofit2.http.Path
 import retrofit2.http.Query
 
 interface AgroApiService {
-    // Auth & OTP
-    @POST("auth/farmer/send-otp")
+    // Auth & OTP (dedicated Nhost Functions under /v1/api/auth/*)
+    @POST("auth/send-otp")
     suspend fun sendFarmerOtp(@Body request: SendOtpRequest): SendOtpResponse
 
     @GET("auth/farmer/otp-status/{otp_id}")
     suspend fun getFarmerOtpStatus(@Path("otp_id") otpId: String): com.example.data.model.OtpStatusResponse
 
-    @POST("auth/farmer/verify-otp")
+    @POST("auth/verify-otp")
     suspend fun verifyFarmerOtp(@Body request: VerifyOtpRequest): AuthSessionResponse
+
+    @POST("auth/refresh")
+    suspend fun refreshSession(@Body request: com.example.data.model.RefreshSessionRequest): AuthSessionResponse
 
     @POST("auth/farmer/register-request")
     suspend fun submitRegistrationRequest(@Body request: FarmerRegistrationRequest): Map<String, Any>
@@ -58,7 +61,10 @@ interface AgroApiService {
     suspend fun getSessionMe(): AuthSessionResponse
 
     @POST("auth/logout")
-    suspend fun logout(@retrofit2.http.Header("Authorization") bearerToken: String): com.example.data.model.SimpleMessageResponse
+    suspend fun logout(
+        @retrofit2.http.Header("Authorization") bearerToken: String,
+        @Body body: com.example.data.model.LogoutRequest = com.example.data.model.LogoutRequest(),
+    ): com.example.data.model.SimpleMessageResponse
 
     // Farmer endpoints (strictly scoped by server JWT farmer_id)
     @GET("farmer/dashboard")

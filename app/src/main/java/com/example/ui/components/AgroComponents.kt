@@ -267,6 +267,7 @@ fun BackendStatusBanner(
     modifier: Modifier = Modifier,
     isChecking: Boolean = false,
     isError: Boolean = false,
+    statusDetail: String? = null,
     onRetry: (() -> Unit)? = null,
     retryLabel: String = "Retry",
 ) {
@@ -335,6 +336,16 @@ fun BackendStatusBanner(
                     style = MaterialTheme.typography.bodySmall,
                     color = bodyColor,
                 )
+                if (!statusDetail.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = statusDetail,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = titleColor,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.testTag("backend_service_matrix"),
+                    )
+                }
                 if (onRetry != null && !isChecking) {
                     Spacer(modifier = Modifier.height(8.dp))
                     Surface(

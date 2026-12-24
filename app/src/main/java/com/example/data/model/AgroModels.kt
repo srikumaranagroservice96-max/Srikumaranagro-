@@ -310,7 +310,10 @@ data class AppNotification(
 
 // API Request & Response Envelopes
 @JsonClass(generateAdapter = true)
-data class SendOtpRequest(@Json(name = "mobile_number") val mobileNumber: String)
+data class SendOtpRequest(
+    @Json(name = "mobile_number") val mobileNumber: String,
+    val phone: String = "",
+)
 
 @JsonClass(generateAdapter = true)
 data class SendOtpResponse(
@@ -329,6 +332,7 @@ data class OtpStatusResponse(
     @Json(name = "otp_id") val otpId: String = "",
     val status: String = "unknown",
     val channel: String = "whatsapp_or_sms",
+    @Json(name = "delivered_at") val deliveredAt: String? = null,
     @Json(name = "expires_at") val expiresAt: String? = null,
     val verified: Boolean = false,
 )
@@ -337,11 +341,26 @@ data class OtpStatusResponse(
 data class VerifyOtpRequest(
     @Json(name = "mobile_number") val mobileNumber: String,
     val otp: String,
+    val phone: String = "",
+)
+
+@JsonClass(generateAdapter = true)
+data class RefreshSessionRequest(
+    @Json(name = "refresh_handle") val refreshHandle: String,
+)
+
+@JsonClass(generateAdapter = true)
+data class LogoutRequest(
+    @Json(name = "refresh_handle") val refreshHandle: String? = null,
 )
 
 @JsonClass(generateAdapter = true)
 data class AuthSessionResponse(
     @Json(name = "access_token") val accessToken: String = "",
+    @Json(name = "session_refresh_handle") val sessionRefreshHandle: String? = null,
+    @Json(name = "expires_at") val expiresAt: String? = null,
+    val provider: String? = null,
+    @Json(name = "session_id") val sessionId: String? = null,
     val role: String = "farmer",
     val farmer: Farmer? = null,
     val staff: StaffUser? = null,

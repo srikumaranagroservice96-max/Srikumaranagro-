@@ -133,6 +133,7 @@ fun AuthScreen(
     var mobile by remember { mutableStateOf(uiState.otpMobile) }
     var otpCode by remember { mutableStateOf("") }
     var showRegDialog by remember { mutableStateOf(false) }
+    var regInitialMobile by remember { mutableStateOf("") }
 
     // Holographic glass-card entrance & finite incoming particle stream (stops cleanly after arrival)
     val logoAlpha = remember { Animatable(if (reducedMotion) 1f else 0f) }
@@ -366,23 +367,64 @@ fun AuthScreen(
                     Spacer(modifier = Modifier.height(18.dp))
 
                     val health = uiState.backendHealth
-                    if (!health.isConnected) {
+                    val showHealthBanner = !health.isConnected ||
+                        health.miniMothConfigured == false ||
+                        health.miniMothAvailable == false
+                    if (showHealthBanner) {
                         val isChecking = health.status == com.example.data.network.BackendHealthStatus.CHECKING
                         val isErr = health.status == com.example.data.network.BackendHealthStatus.AUTHENTICATION_FAILED ||
                             health.status == com.example.data.network.BackendHealthStatus.NETWORK_ERROR ||
                             health.status == com.example.data.network.BackendHealthStatus.FUNCTION_NOT_DEPLOYED
-                        BackendStatusBanner(
-                            title = health.title,
-                            body = if (health.status == com.example.data.network.BackendHealthStatus.CONFIGURATION_MISSING &&
+                        val statusMatrix = if (isChecking) {
+                            null
+                        } else {
+                            fun flag(v: Boolean?, ok: String = "OK", bad: String = "DOWN"): String =
+                                when (v) {
+                                    true -> ok
+                                    false -> bad
+                                    null -> "—"
+                                }
+                            listOf(
+                                "Auth: ${flag(health.authHealthy)}",
+                                "GraphQL: ${flag(health.graphqlHealthy)}",
+                                "DB: ${flag(health.databaseHealthy)}",
+                                "Functions: ${flag(health.functionsHealthy, bad = "NOT DEPLOYED")}",
+                                "MiniMoth: ${flag(health.miniMothConfigured, ok = "SET", bad = "UNSET")}",
+                                "OTP: ${flag(health.miniMothAvailable, ok = "READY", bad = "UNAVAILABLE")}",
+                            ).joinToString(" · ")
+                        }
+                        val bannerTitle = if (health.isConnected && health.miniMothConfigured == false) {
+                            if (uiState.language == AppLanguage.TAMIL) "OTP சேவை அமைக்கப்படவில்லை" else "OTP PROVIDER NOT CONFIGURED"
+                        } else if (health.isConnected && health.miniMothAvailable == false) {
+                            if (uiState.language == AppLanguage.TAMIL) "OTP சேவை கிடைக்கவில்லை" else "OTP PROVIDER UNAVAILABLE"
+                        } else {
+                            health.title
+                        }
+                        val bannerBody = when {
+                            health.status == com.example.data.network.BackendHealthStatus.CONFIGURATION_MISSING &&
                                 uiState.language == AppLanguage.TAMIL &&
-                                health.missingSettings.isNotEmpty()
-                            ) {
+                                health.missingSettings.isNotEmpty() ->
                                 "அமைப்புகள் தேவை: ${health.missingSettings.joinToString(", ")}"
-                            } else {
-                                health.detail
-                            },
+                            health.isConnected && health.miniMothConfigured == false ->
+                                if (uiState.language == AppLanguage.TAMIL) {
+                                    "Nhost இணைக்கப்பட்டுள்ளது, ஆனால் MiniMoth API key இன்னும் அமைக்கப்படவில்லை."
+                                } else {
+                                    "Nhost is online, but MINIMOTH_API_KEY is not configured in Nhost Dashboard Secrets."
+                                }
+                            health.isConnected && health.miniMothAvailable == false ->
+                                if (uiState.language == AppLanguage.TAMIL) {
+                                    "Nhost இணைக்கப்பட்டுள்ளது, ஆனால் MiniMoth OTP சேவை தற்போது பதிலளிக்கவில்லை."
+                                } else {
+                                    "Nhost is online, but the MiniMoth OTP provider is currently unreachable."
+                                }
+                            else -> health.detail
+                        }
+                        BackendStatusBanner(
+                            title = bannerTitle,
+                            body = bannerBody,
                             isChecking = isChecking,
                             isError = isErr,
+                            statusDetail = statusMatrix,
                             onRetry = onRetryBackendHealth,
                             retryLabel = if (uiState.language == AppLanguage.TAMIL) "மீண்டும் முயற்சி" else "Retry Check",
                         )
@@ -395,19 +437,44 @@ fun AuthScreen(
                         enter = fadeIn(tween(240)) + slideInVertically(tween(240)) { -12 },
                         exit = fadeOut(tween(180)),
                     ) {
+                        val rawError = uiState.errorMessage.orEmpty()
+                        val displayError = localizeOtpMessage(rawError, uiState.language)
+                        val isUnregisteredError = isUnregisteredMobileError(rawError)
+                        val isTamilErr = uiState.language == AppLanguage.TAMIL
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = StatusDueBg,
                             border = BorderStroke(1.dp, StatusDueText.copy(alpha = 0.35f)),
                             modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
                         ) {
-                            Text(
-                                text = uiState.errorMessage.orEmpty(),
-                                color = StatusDueText,
-                                fontWeight = FontWeight.Medium,
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.padding(12.dp),
-                            )
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Text(
+                                    text = displayError,
+                                    color = StatusDueText,
+                                    fontWeight = FontWeight.Medium,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                if (isUnregisteredError) {
+                                    TextButton(
+                                        onClick = {
+                                            regInitialMobile = mobile
+                                            onClearMessages()
+                                            showRegDialog = true
+                                        },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .padding(top = 4.dp)
+                                            .testTag("error_request_registration_button"),
+                                    ) {
+                                        Text(
+                                            text = if (isTamilErr) "புதிய விவசாயி பதிவு கோரிக்கை அனுப்பவும்" else "Request New Farmer Approval",
+                                            color = ForestGreenDark,
+                                            fontWeight = FontWeight.SemiBold,
+                                            style = MaterialTheme.typography.labelLarge,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                     AnimatedVisibility(
@@ -463,8 +530,9 @@ fun AuthScreen(
                                         modifier = Modifier.fillMaxWidth().testTag("send_otp_button"),
                                     )
                                 } else {
+                                    val isTamil = uiState.language == AppLanguage.TAMIL
                                     Text(
-                                        text = "Enter 6-Digit OTP",
+                                        text = if (isTamil) "6 இலக்க OTP குறியீட்டை உள்ளிடவும்" else "Enter 6-Digit OTP",
                                         style = MaterialTheme.typography.labelLarge,
                                         color = ForestGreenDark,
                                         fontWeight = FontWeight.SemiBold,
@@ -490,10 +558,15 @@ fun AuthScreen(
                                         ?.replace('_', ' ')
                                         ?.replaceFirstChar { it.uppercase() }
                                     Text(
-                                        text = if (deliveryLabel != null) {
-                                            "Channel: $channelLabel • Status: $deliveryLabel • Valid 5 min"
-                                        } else {
-                                            "Code sent via $channelLabel • Valid for 5 minutes"
+                                        text = when {
+                                            deliveryLabel != null && isTamil ->
+                                                "சேனல்: $channelLabel • நிலை: $deliveryLabel • 5 நிமிடம் செல்லுபடியாகும்"
+                                            deliveryLabel != null ->
+                                                "Channel: $channelLabel • Status: $deliveryLabel • Valid 5 min"
+                                            isTamil ->
+                                                "$channelLabel வழியாக அனுப்பப்பட்டது • 5 நிமிடம் செல்லுபடியாகும்"
+                                            else ->
+                                                "Code sent via $channelLabel • Valid for 5 minutes"
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = SecondaryInk,
@@ -516,10 +589,11 @@ fun AuthScreen(
                                                     .testTag("check_otp_status_button"),
                                             ) {
                                                 Text(
-                                                    text = if (uiState.isCheckingOtpStatus) {
-                                                        "Checking Delivery Status…"
-                                                    } else {
-                                                        "Check Delivery Status"
+                                                    text = when {
+                                                        uiState.isCheckingOtpStatus && isTamil -> "விநியோக நிலையைச் சரிபார்க்கிறது…"
+                                                        uiState.isCheckingOtpStatus -> "Checking Delivery Status…"
+                                                        isTamil -> "விநியோக நிலையைப் பார்க்க"
+                                                        else -> "Check Delivery Status"
                                                     },
                                                     color = if (uiState.isCheckingOtpStatus) SecondaryInk else ForestGreen,
                                                     fontWeight = FontWeight.SemiBold,
@@ -529,7 +603,7 @@ fun AuthScreen(
                                     }
                                     Spacer(modifier = Modifier.height(10.dp))
                                     EmeraldPrimaryButton(
-                                        text = "Secure Login",
+                                        text = if (isTamil) "OTP சரிபார்த்து உள்நுழைய" else "Secure Login",
                                         isLoading = uiState.isLoading,
                                         enabled = otpCode.length == 6,
                                         showSheen = otpCode.length == 6,
@@ -542,7 +616,7 @@ fun AuthScreen(
                                         modifier = Modifier.fillMaxWidth(),
                                     ) {
                                         TextButton(onClick = { otpCode = ""; onResetOtp() }) {
-                                            Text("Change Mobile", color = ForestGreen)
+                                            Text(if (isTamil) "எண் மாற்று" else "Change Mobile", color = ForestGreen)
                                         }
                                         TextButton(
                                             onClick = { onSendOtp(mobile) },
@@ -573,6 +647,7 @@ fun AuthScreen(
                             text = s.requestRegistration,
                             leadingIcon = Icons.Rounded.PersonAdd,
                             onClick = {
+                                regInitialMobile = ""
                                 onClearMessages()
                                 showRegDialog = true
                             },
@@ -589,12 +664,48 @@ fun AuthScreen(
     if (showRegDialog) {
         FarmerRegistrationDialog(
             language = uiState.language,
+            initialMobile = regInitialMobile,
             onDismiss = { showRegDialog = false },
             onSubmit = { name, mob, village, district ->
                 onRequestRegistration(name, mob, village, district)
                 showRegDialog = false
             },
         )
+    }
+}
+
+private fun isUnregisteredMobileError(raw: String): Boolean {
+    val lower = raw.lowercase()
+    return lower.contains("not registered") || lower.contains("பதிவு செய்யப்படவில்லை")
+}
+
+private fun localizeOtpMessage(raw: String, language: AppLanguage): String {
+    if (language != AppLanguage.TAMIL) return raw
+    val lower = raw.lowercase()
+    return when {
+        lower.contains("பதிவு செய்யப்படவில்லை") || lower.contains("காத்திருக்கிறது") ||
+            lower.contains("தவறான") || lower.contains("காலாவதி") ||
+            lower.contains("அனுமதி") || lower.contains("நிராகரிக்") ||
+            lower.contains("நிறுத்தப்") || lower.contains("முயற்சி") ||
+            lower.contains("இணைய") -> raw
+        lower.contains("not registered") ->
+            "இந்த கைபேசி எண் பதிவு செய்யப்படவில்லை. புதிய விவசாயி அனுமதி கோரிக்கையை சமர்ப்பிக்கவும்."
+        lower.contains("pending approval") ->
+            "உங்கள் கணக்கு நிர்வாகி அனுமதிக்காக காத்திருக்கிறது. அனுமதி கிடைத்த பின் உள்நுழையலாம்."
+        lower.contains("rejected") ->
+            "உங்கள் விவசாயி பதிவு கோரிக்கை நிராகரிக்கப்பட்டுள்ளது. ஸ்ரீ குமரன் அக்ரோ சர்வீஸை தொடர்பு கொள்ளவும்."
+        lower.contains("inactive") || lower.contains("suspended") ->
+            "உங்கள் விவசாயி கணக்கு தற்போது செயல்படவில்லை. ஸ்ரீ குமரன் அக்ரோ சர்வீஸை தொடர்பு கொள்ளவும்."
+        lower.contains("expired") ->
+            "OTP காலாவதியாகிவிட்டது. புதிய 6 இலக்க OTP குறியீட்டை மீண்டும் கோரவும்."
+        lower.contains("invalid otp") || lower.contains("incorrect otp") || lower.contains("wrong otp") ->
+            "தவறான OTP குறியீடு. 6 இலக்க குறியீட்டை சரிபார்த்து மீண்டும் முயற்சிக்கவும்."
+        lower.contains("too many") || lower.contains("rate limit") || lower.contains("wait ") ->
+            "அதிக முயற்சிகள் செய்யப்பட்டுள்ளன. சிறிது நேரம் கழித்து மீண்டும் முயற்சிக்கவும்."
+        lower.contains("timeout") || lower.contains("timed out") || lower.contains("unable to reach") ||
+            lower.contains("network") || lower.contains("connection") ->
+            "இணைய இணைப்பு பிழை அல்லது சேவையகம் பதிலளிக்கவில்லை. மீண்டும் முயற்சிக்கவும்."
+        else -> raw
     }
 }
 
@@ -667,13 +778,14 @@ private fun LuminousOtpBoxes(
 @Composable
 private fun FarmerRegistrationDialog(
     language: AppLanguage,
+    initialMobile: String = "",
     onDismiss: () -> Unit,
     onSubmit: (String, String, String, String) -> Unit,
 ) {
     val s = stringsFor(language)
     val colors = agroLightFieldColors()
     var name by remember { mutableStateOf("") }
-    var mob by remember { mutableStateOf("") }
+    var mob by remember(initialMobile) { mutableStateOf(initialMobile.filter { it.isDigit() }.take(10)) }
     var village by remember { mutableStateOf("") }
     var district by remember { mutableStateOf("") }
 

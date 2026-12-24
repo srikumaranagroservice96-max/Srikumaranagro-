@@ -51,14 +51,48 @@ export const builtinJwt = {
   },
 };
 
+export function redactSensitiveText(input) {
+  return String(input || '')
+    .replace(/eyJ[a-zA-Z0-9._-]+/g, '[redacted-jwt]')
+    .replace(/Bearer\s+[a-zA-Z0-9._-]+/gi, 'Bearer [redacted]')
+    .replace(/mm_(?:live|test)_[a-zA-Z0-9_-]+/gi, '[redacted-key]')
+    .replace(/(password|otp|secret|token|api[_-]?key)["']?\s*[:=]\s*["']?[^\s,"'}]+/gi, '$1=[redacted]')
+    .replace(/\b\d{6}\b/g, '[redacted-code]')
+    .slice(0, 240);
+}
+
+export function getInvocationId(req) {
+  const incoming = String(
+    req?.headers?.['x-request-id'] ||
+    req?.headers?.['x-invocation-id'] ||
+    req?.headers?.['x-b3-traceid'] ||
+    '',
+  ).trim();
+  return /^[a-zA-Z0-9._-]{8,64}$/.test(incoming) ? incoming : crypto.randomUUID();
+}
+
+export function logSafeFunctionError(functionName, invocationId, err, stage = 'handler') {
+  console.error(JSON.stringify({
+    ts: new Date().toISOString(),
+    level: 'error',
+    function: functionName,
+    invocation_id: invocationId,
+    stage,
+    error_name: String(err?.name || 'Error').slice(0, 64),
+    error_message: redactSensitiveText(err?.message || String(err || 'Unknown error')),
+  }));
+}
+
 /**
  * Bridges Nhost Functions' Express-style (req, res) handler to a Web-Standard Request/Response router.
  * Normalizes `/v1/api/...`, `/api/...`, and Express-stripped relative paths (e.g. `/health`) to `/api/...`.
  */
 export function expressReqToWebRequest(req, stripPrefixes = ['/v1/api', '/api'], { defaultApiPrefix = false } = {}) {
-  const proto = req.headers?.['x-forwarded-proto'] || 'https';
-  const host = req.headers?.host || 'functions.nhost.run';
-  const rawUrl = req.originalUrl || req.url || '/';
+  const rawProto = String(req.headers?.['x-forwarded-proto'] || 'https').split(',')[0].trim().toLowerCase();
+  const proto = rawProto === 'http' || rawProto === 'https' ? rawProto : 'https';
+  const rawHost = String(req.headers?.host || 'functions.nhost.run').split(',')[0].trim();
+  const host = /^[a-zA-Z0-9.-]+(?::\d{1,5})?$/.test(rawHost) ? rawHost : 'functions.nhost.run';
+  const rawUrl = String(req.originalUrl || req.url || '/');
   const u = new URL(rawUrl, `${proto}://${host}`);
   let matched = false;
   for (const prefix of stripPrefixes) {
@@ -93,9 +127,15 @@ export function expressReqToWebRequest(req, stripPrefixes = ['/v1/api', '/api'],
 
 export async function sendWebResponseToExpress(webRes, expressRes) {
   expressRes.status(webRes.status);
+  const cookies = typeof webRes.headers.getSetCookie === 'function' ? webRes.headers.getSetCookie() : [];
   webRes.headers.forEach((v, k) => {
+    const lk = k.toLowerCase();
+    if (lk === 'transfer-encoding' || lk === 'content-encoding' || (lk === 'set-cookie' && cookies.length > 0)) return;
     expressRes.setHeader(k, v);
   });
+  if (cookies.length > 0) {
+    expressRes.setHeader('Set-Cookie', cookies);
+  }
   const buf = Buffer.from(await webRes.arrayBuffer());
   expressRes.end(buf);
 }

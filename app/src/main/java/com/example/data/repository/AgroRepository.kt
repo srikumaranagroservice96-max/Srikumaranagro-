@@ -13,9 +13,11 @@ import com.example.data.model.FarmerDashboardResponse
 import com.example.data.model.FarmerRegistrationRequest
 import com.example.data.model.FieldVisitRequest
 import com.example.data.model.LedgerEntry
+import com.example.data.model.LogoutRequest
 import com.example.data.model.Payment
 import com.example.data.model.Product
 import com.example.data.model.RecordPaymentRequest
+import com.example.data.model.RefreshSessionRequest
 import com.example.data.model.SendOtpRequest
 import com.example.data.model.SendOtpResponse
 import com.example.data.model.StaffLoginRequest
@@ -25,6 +27,8 @@ import com.example.data.model.VerifyOtpRequest
 import com.example.data.network.ApiClient
 import com.example.data.network.BackendConfig
 import com.example.data.network.BackendHealthResult
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 class BackendNotConfiguredException :
     IllegalStateException(
@@ -43,7 +47,15 @@ class AgroRepository {
     private var accessToken: String? = null
 
     @Volatile
+    private var refreshHandle: String? = null
+
+    private val refreshMutex = Mutex()
+
+    @Volatile
     var onSessionExpired: (() -> Unit)? = null
+
+    @Volatile
+    var onTokensRotated: ((accessToken: String, refreshHandle: String?) -> Unit)? = null
 
     private val apiClient = ApiClient { accessToken }
     private val service get() = apiClient.service
@@ -56,8 +68,44 @@ class AgroRepository {
         accessToken = token
     }
 
+    fun setSessionCredentials(token: String?, refreshHandle: String?) {
+        accessToken = token
+        this.refreshHandle = refreshHandle?.takeIf { it.isNotBlank() }
+    }
+
     fun clearSession() {
         accessToken = null
+        refreshHandle = null
+    }
+
+    private fun toIndianE164(mobile: String): String {
+        val digits = mobile.filter { it.isDigit() }
+        val ten = when {
+            digits.length == 12 && digits.startsWith("91") -> digits.drop(2)
+            digits.length == 11 && digits.startsWith("0") -> digits.drop(1)
+            else -> digits
+        }
+        return if (ten.matches(Regex("^[6-9]\\d{9}$"))) "+91$ten" else mobile.trim()
+    }
+
+    private suspend fun tryRefreshFarmerSession(): Boolean = refreshMutex.withLock {
+        val currentHandle = refreshHandle?.takeIf { it.isNotBlank() } ?: return@withLock false
+        val previousToken = accessToken
+        return@withLock try {
+            val resp = service.refreshSession(RefreshSessionRequest(currentHandle))
+            if (resp.accessToken.isBlank()) {
+                false
+            } else {
+                val nextHandle = resp.sessionRefreshHandle?.takeIf { it.isNotBlank() } ?: currentHandle
+                accessToken = resp.accessToken
+                refreshHandle = nextHandle
+                onTokensRotated?.invoke(resp.accessToken, nextHandle)
+                true
+            }
+        } catch (_: Throwable) {
+            // If another thread failed to refresh while the token remained unchanged, report failure.
+            accessToken != previousToken && !accessToken.isNullOrBlank()
+        }
     }
 
     private enum class AuthErrorContext {
@@ -94,13 +142,21 @@ class AgroRepository {
             lower.contains("jwt expired")
     }
 
-    private suspend fun <T> guarded(block: suspend () -> T): Result<T> {
+    private suspend fun <T> guarded(
+        allowRefreshRetry: Boolean = true,
+        block: suspend () -> T,
+    ): Result<T> {
         if (!BackendConfig.isConfigured) {
             return Result.failure(BackendNotConfiguredException())
         }
         return try {
             Result.success(block())
         } catch (http: retrofit2.HttpException) {
+            if (http.code() == 401 && allowRefreshRetry && !refreshHandle.isNullOrBlank()) {
+                if (tryRefreshFarmerSession()) {
+                    return guarded(allowRefreshRetry = false, block = block)
+                }
+            }
             val parsed = extractHttpErrorMessage(http)
             val fallback = when (http.code()) {
                 401 -> "Your session expired. Please sign in again."
@@ -110,7 +166,7 @@ class AgroRepository {
                 502, 503, 504 -> "Backend server is temporarily unavailable or restarting. Please try again shortly."
                 else -> "Request failed (${http.code()}). Please try again."
             }
-            if (http.code() == 401 && !accessToken.isNullOrBlank()) {
+            if (http.code() == 401 && (!accessToken.isNullOrBlank() || !refreshHandle.isNullOrBlank())) {
                 onSessionExpired?.invoke()
             }
             Result.failure(IllegalStateException(parsed ?: fallback))
@@ -187,7 +243,7 @@ class AgroRepository {
 
     // Auth & OTP
     suspend fun sendFarmerOtp(mobile: String): Result<SendOtpResponse> = guardedAuth(AuthErrorContext.SEND_OTP) {
-        service.sendFarmerOtp(SendOtpRequest(mobile))
+        service.sendFarmerOtp(SendOtpRequest(mobileNumber = mobile, phone = toIndianE164(mobile)))
     }
 
     suspend fun checkFarmerOtpStatus(otpId: String): Result<com.example.data.model.OtpStatusResponse> = guardedAuth(AuthErrorContext.OTP_STATUS) {
@@ -195,8 +251,15 @@ class AgroRepository {
     }
 
     suspend fun verifyFarmerOtp(mobile: String, otp: String): Result<AuthSessionResponse> = guardedAuth(AuthErrorContext.VERIFY_OTP) {
-        service.verifyFarmerOtp(VerifyOtpRequest(mobile, otp)).also {
+        service.verifyFarmerOtp(
+            VerifyOtpRequest(
+                mobileNumber = mobile,
+                otp = otp,
+                phone = toIndianE164(mobile),
+            ),
+        ).also {
             if (it.accessToken.isNotBlank()) accessToken = it.accessToken
+            if (!it.sessionRefreshHandle.isNullOrBlank()) refreshHandle = it.sessionRefreshHandle
         }
     }
 
@@ -230,12 +293,17 @@ class AgroRepository {
 
     suspend fun logoutWithCapturedToken(): Result<com.example.data.model.SimpleMessageResponse> {
         val token = accessToken
+        val rh = refreshHandle
         accessToken = null
-        if (token.isNullOrBlank()) {
+        refreshHandle = null
+        if (token.isNullOrBlank() && rh.isNullOrBlank()) {
             return Result.success(com.example.data.model.SimpleMessageResponse(success = true))
         }
         return guardedAuth(AuthErrorContext.LOGOUT) {
-            service.logout("Bearer $token")
+            service.logout(
+                bearerToken = if (token.isNullOrBlank()) "" else "Bearer $token",
+                body = LogoutRequest(refreshHandle = rh),
+            )
         }
     }
 

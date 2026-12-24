@@ -25,12 +25,16 @@ class BackendHealthClassifierTest {
             httpCode = 500,
             body = "item not found",
             hasuraHealthy = true,
+            authHealthy = true,
+            storageHealthy = true,
             nhostSubdomain = "ugdxtpvtisosimjsbowt",
             nhostRegion = "ap-south-1",
         )
         assertEquals(BackendHealthStatus.FUNCTION_NOT_DEPLOYED, result.status)
         assertEquals("BACKEND SERVICE ERROR", result.title)
         assertTrue(result.detail.contains("Hasura is online"))
+        assertTrue(result.detail.contains("Auth: OK"))
+        assertTrue(result.detail.contains("Storage: OK"))
         assertTrue(result.detail.contains("nhost/functions/"))
         assertFalse(result.detail.contains("Dashboard Secrets"))
         assertFalse(result.isConnected)

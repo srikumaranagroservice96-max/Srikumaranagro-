@@ -24,17 +24,25 @@
           - credit_limit
           - outstanding_balance
           - total_purchases
+          - total_purchase
           - total_paid
           - loyalty_points
           - language
           - approval_status
+          - is_approved
           - is_active
           - whatsapp_opt_in
+          - whatsapp_consent
           - referral_code
           - updated_at
         filter:
-          nhost_user_id:
-            _eq: X-Hasura-User-Id
+          _and:
+            - nhost_user_id:
+                _eq: X-Hasura-User-Id
+            - approval_status:
+                _eq: approved
+            - is_active:
+                _eq: true
         allow_aggregations: false
     - role: master_admin
       permission:

@@ -6,10 +6,16 @@ import { createNhostGraphqlClient, resolveNhostEndpoints } from './nhostDb.js';
 import { executeBusinessRpc } from './rpcs.js';
 import {
   MiniMothError,
+  getMiniMothConfig,
   getMiniMothOtpStatus,
   isMiniMothConfigured,
+  isMiniMothUrlValid,
+  logoutMiniMothSession,
   normalizeIndianMobile10,
+  probeMiniMothProvider,
+  refreshMiniMothSession,
   sendMiniMothOtp,
+  validateMiniMothSession,
   verifyMiniMothOtp,
 } from './services/minimothOtp.js';
 import {
@@ -186,10 +192,193 @@ function toCsv(rows, columns) {
   return [header, ...body].join('\n');
 }
 
+const REFRESH_COOKIE_NAME = 'skas_refresh_handle';
+const REFRESH_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+function getSessionEncryptionKey() {
+  const secret = String(readEnv('SESSION_ENCRYPTION_KEY') || readEnv('NHOST_ADMIN_SECRET') || jwtSecret || '').trim();
+  if (!secret) return null;
+  return crypto.createHash('sha256').update(`skas-session-v1:${secret}`).digest();
+}
+
+function encryptServerToken(plain) {
+  const value = String(plain || '');
+  const key = getSessionEncryptionKey();
+  if (!value || !key) return null;
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString('base64')}:${tag.toString('base64')}:${encrypted.toString('base64')}`;
+}
+
+function decryptServerToken(encoded) {
+  const key = getSessionEncryptionKey();
+  if (!encoded || !key) return null;
+  const parts = String(encoded).split(':');
+  if (parts.length !== 3) return null;
+  try {
+    const iv = Buffer.from(parts[0], 'base64');
+    const tag = Buffer.from(parts[1], 'base64');
+    const ct = Buffer.from(parts[2], 'base64');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(ct), decipher.final()]).toString('utf8');
+  } catch {
+    return null;
+  }
+}
+
+function createRefreshHandle() {
+  return `skas_rt_${crypto.randomBytes(32).toString('base64url')}`;
+}
+
+function hashRefreshHandle(handle) {
+  return crypto.createHash('sha256').update(String(handle || '')).digest('hex');
+}
+
+function parseCookieHeader(cookieHeader) {
+  const out = {};
+  for (const pair of String(cookieHeader || '').split(';')) {
+    const idx = pair.indexOf('=');
+    if (idx <= 0) continue;
+    const k = pair.slice(0, idx).trim();
+    const v = pair.slice(idx + 1).trim();
+    try {
+      out[k] = decodeURIComponent(v);
+    } catch {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function extractRefreshHandle(req) {
+  const cookies = parseCookieHeader(req.headers?.cookie);
+  const fromCookie = String(cookies[REFRESH_COOKIE_NAME] || '').trim();
+  if (fromCookie) return fromCookie;
+  const fromBody = String(req.body?.refresh_handle || '').trim();
+  return fromBody || '';
+}
+
+function isCookieOriginAllowed(req) {
+  const origin = String(req.headers?.origin || '').trim().replace(/\/+$/, '');
+  if (!origin) return true;
+  const allowed = [readEnv('ALLOWED_ORIGIN'), readEnv('FRONTEND_URL'), readEnv('ADMIN_WEB_URL')]
+    .filter(Boolean)
+    .flatMap((v) => String(v).split(','))
+    .map((s) => s.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+  if (allowed.length === 0) return true;
+  if (!isProductionEnv() && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) return true;
+  return allowed.includes(origin);
+}
+
+function setRefreshCookie(res, handle, maxAgeSeconds = Math.floor(REFRESH_TTL_MS / 1000)) {
+  res.setHeader(
+    'Set-Cookie',
+    `${REFRESH_COOKIE_NAME}=${encodeURIComponent(handle)}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${maxAgeSeconds}`,
+  );
+}
+
+function clearRefreshCookie(res) {
+  res.setHeader(
+    'Set-Cookie',
+    `${REFRESH_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=0`,
+  );
+}
+
+function peekJwtAlgorithm(token) {
+  const parts = String(token || '').split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
+    return typeof header?.alg === 'string' ? header.alg.toUpperCase() : null;
+  } catch {
+    return null;
+  }
+}
+
+function isAndroidNativeClient(req) {
+  return String(req.headers?.['x-client-info'] || '').toLowerCase().startsWith('skas-android/');
+}
+
+async function loadAndVerifyFarmerActive(farmerId) {
+  const { data: fr, error: frErr } = await backendDb
+    .from('farmers')
+    .select('id, full_name, is_active, is_approved, approval_status, token_version')
+    .eq('id', farmerId)
+    .maybeSingle();
+  if (frErr) {
+    const { data: frFallback } = await backendDb
+      .from('farmers')
+      .select('id, full_name, is_active, is_approved')
+      .eq('id', farmerId)
+      .maybeSingle();
+    if (!frFallback || !frFallback.is_active || !frFallback.is_approved) {
+      return { error: 'Farmer account is inactive or suspended.' };
+    }
+    return { farmer: frFallback };
+  }
+  const statusStr = String(fr?.approval_status || '').toLowerCase();
+  const blocked = !fr || fr.is_active === false || fr.is_approved === false ||
+    statusStr === 'pending' || statusStr === 'rejected' || statusStr === 'suspended';
+  if (blocked) {
+    const msg = statusStr === 'rejected'
+      ? 'Your registration was rejected. Contact the administrator.'
+      : statusStr === 'pending' || fr?.is_approved === false
+        ? 'Your registration is awaiting admin approval.'
+        : 'Farmer account is inactive or suspended.';
+    return { error: msg };
+  }
+  return { farmer: fr };
+}
+
 async function requireAuth(req, res, next) {
   const header = req.headers.authorization || '';
-  const token = header.startsWith('Bearer ') ? header.slice(7) : null;
-  if (!token || !jwtSecret) return res.status(401).json({ error: 'Authentication required' });
+  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : null;
+  if (!token) return res.status(401).json({ error: 'Authentication required' });
+
+  const alg = peekJwtAlgorithm(token);
+  if (alg === 'RS256') {
+    if (!backendDb) return res.status(503).json({ error: 'Database not configured' });
+    try {
+      const mmSession = await validateMiniMothSession(token);
+      if (!mmSession.sessionId) {
+        return res.status(401).json({ error: 'Invalid or expired session' });
+      }
+      const { data: bridgeRow, error: bridgeErr } = await backendDb
+        .from('farmer_sessions')
+        .select('id, farmer_id, provider_session_id, revoked_at, expires_at')
+        .eq('provider_session_id', mmSession.sessionId)
+        .maybeSingle();
+      if (bridgeErr || !bridgeRow || bridgeRow.revoked_at) {
+        return res.status(401).json({ error: 'Session revoked. Please sign in again.' });
+      }
+      if (bridgeRow.expires_at && new Date(bridgeRow.expires_at).getTime() < Date.now()) {
+        return res.status(401).json({ error: 'Session expired. Please sign in again.', code: 'SESSION_EXPIRED' });
+      }
+      const { farmer, error: farmerBlocked } = await loadAndVerifyFarmerActive(bridgeRow.farmer_id);
+      if (farmerBlocked) return res.status(401).json({ error: farmerBlocked });
+      req.user = {
+        sub: farmer.id,
+        farmer_id: farmer.id,
+        role: 'farmer',
+        name: farmer.full_name,
+        session_id: bridgeRow.id,
+        provider_session_id: mmSession.sessionId,
+        auth_provider: 'minimoth',
+      };
+      return next();
+    } catch (err) {
+      if (err instanceof MiniMothError && err.status === 503) {
+        return res.status(503).json({ error: err.message, code: err.code });
+      }
+      return res.status(401).json({ error: 'Invalid or expired session', code: 'SESSION_EXPIRED' });
+    }
+  }
+
+  if (!jwtSecret) return res.status(401).json({ error: 'Authentication required' });
   try {
     const decoded = jwt.verify(token, jwtSecret);
     if (decoded.staff_id && backendDb) {
@@ -208,28 +397,10 @@ async function requireAuth(req, res, next) {
       decoded.branch_id = st.branch_id || null;
       decoded.permissions = st.permissions || {};
     } else if (decoded.farmer_id && decoded.role === 'farmer' && backendDb) {
-      const { data: fr, error: frErr } = await backendDb
-        .from('farmers')
-        .select('id, is_active, is_approved, token_version')
-        .eq('id', decoded.farmer_id)
-        .maybeSingle();
-      if (frErr) {
-        // Fallback if token_version column is not yet migrated
-        const { data: frFallback } = await backendDb
-          .from('farmers')
-          .select('id, is_active, is_approved')
-          .eq('id', decoded.farmer_id)
-          .maybeSingle();
-        if (!frFallback || !frFallback.is_active || !frFallback.is_approved) {
-          return res.status(401).json({ error: 'Farmer account is inactive or suspended.' });
-        }
-      } else {
-        if (!fr || !fr.is_active || !fr.is_approved) {
-          return res.status(401).json({ error: 'Farmer account is inactive or suspended.' });
-        }
-        if (decoded.tv && fr.token_version && Number(decoded.tv) !== Number(fr.token_version)) {
-          return res.status(401).json({ error: 'Session revoked. Please sign in again.' });
-        }
+      const { farmer, error: farmerBlocked } = await loadAndVerifyFarmerActive(decoded.farmer_id);
+      if (farmerBlocked) return res.status(401).json({ error: farmerBlocked });
+      if (decoded.tv && farmer.token_version && Number(decoded.tv) !== Number(farmer.token_version)) {
+        return res.status(401).json({ error: 'Session revoked. Please sign in again.' });
       }
     }
     req.user = decoded;
@@ -368,12 +539,75 @@ async function probeDatabaseConnection() {
   }
 }
 
+async function probeHttpService(url, timeoutMs = 4000) {
+  if (!url || !/^https:\/\//i.test(url)) {
+    return { ok: false, status: 0, error: 'URL not configured' };
+  }
+  const startedAt = Date.now();
+  try {
+    const resp = await fetchImpl(url, {
+      method: 'GET',
+      headers: { Accept: 'application/json, text/plain' },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    return { ok: resp.ok, status: resp.status, latency_ms: Date.now() - startedAt };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      error: err?.name === 'TimeoutError' || err?.name === 'AbortError' ? 'timeout' : (err?.message || 'unreachable'),
+      latency_ms: Date.now() - startedAt,
+    };
+  }
+}
+
+function classifyHealthStatus(db, jwtOk) {
+  if (backendDb && jwtOk && db.connected && db.schema_ready) return 'CONNECTED';
+  if (db.error_code === 'NHOST_AUTH_FAILED' || !jwtOk) return 'AUTHENTICATION_ERROR';
+  if (db.error_code === 'DATABASE_TIMEOUT' || db.error_code === 'DATABASE_NETWORK_ERROR' || db.error_code === 'DATABASE_REQUEST_FAILED') {
+    return 'CONNECTION_ERROR';
+  }
+  if (db.error_code === 'GRAPHQL_ENDPOINT_MISSING') return 'BACKEND_SERVICE_ERROR';
+  if (!backendDb || db.error_code === 'SCHEMA_INCOMPLETE' || !db.schema_ready) return 'CONFIGURATION_ERROR';
+  return 'BACKEND_SERVICE_ERROR';
+}
+
 async function buildHealthPayload() {
-  const db = await probeDatabaseConnection();
-  const ok = Boolean(backendDb && jwtSecret && db.connected && db.schema_ready);
+  const storageRoot = nhostEndpoints.storageUrl
+    ? nhostEndpoints.storageUrl.replace(/\/v1\/?$/, '')
+    : '';
+  const hasuraHealthUrl = nhostEndpoints.graphqlUrl
+    ? nhostEndpoints.graphqlUrl.replace(/\/v1\/graphql\/?$/, '/healthz')
+    : '';
+  const authHealthUrl = nhostEndpoints.authUrl
+    ? `${nhostEndpoints.authUrl.replace(/\/+$/, '')}/healthz`
+    : '';
+  const storageHealthUrl = storageRoot ? `${storageRoot}/healthz` : '';
+
+  const [db, authProbe, storageProbe, hasuraProbe, miniMothProbe] = await Promise.all([
+    probeDatabaseConnection(),
+    authHealthUrl ? probeHttpService(authHealthUrl) : Promise.resolve({ ok: false, status: 0, error: 'not_configured' }),
+    storageHealthUrl ? probeHttpService(storageHealthUrl) : Promise.resolve({ ok: false, status: 0, error: 'not_configured' }),
+    hasuraHealthUrl ? probeHttpService(hasuraHealthUrl) : Promise.resolve({ ok: false, status: 0, error: 'not_configured' }),
+    probeMiniMothProvider({ fetchImpl }),
+  ]);
+
+  const jwtOk = Boolean(jwtSecret);
+  const ok = Boolean(backendDb && jwtOk && db.connected && db.schema_ready);
+  const classification = classifyHealthStatus(db, jwtOk);
+  const smsProvider = String(readEnv('SMS_PROVIDER') || 'minimoth').trim().toLowerCase();
+  const miniMothConfig = getMiniMothConfig();
+  const miniMothKeyConfigured = miniMothConfig.apiKey.length > 0;
+  const miniMothUrlExplicit = Boolean(String(readEnv('MINIMOTH_API_URL') || '').trim());
+  const miniMothUrlValid = isMiniMothUrlValid(miniMothConfig.baseUrl);
+  const minimothReady = miniMothKeyConfigured && miniMothUrlValid;
+  const cronSecretConfigured = Boolean(String(readEnv('CRON_SECRET') || '').trim());
+  const allowedOriginConfigured = Boolean(String(readEnv('ALLOWED_ORIGIN') || '').trim());
+  const adminWebUrlConfigured = /^https:\/\//i.test(String(readEnv('ADMIN_WEB_URL') || '').trim());
   return {
     ok,
     status: ok ? 'online' : 'degraded',
+    classification,
     service: 'sri-kumaran-agro-service-nhost-api',
     env: isProductionEnv() ? 'production' : 'development',
     runtime: 'nhost-functions',
@@ -389,10 +623,37 @@ async function buildHealthPayload() {
     database_error_code: db.error_code,
     database_error: db.error,
     latency_ms: db.latency_ms,
-    jwt_configured: Boolean(jwtSecret),
-    sms_provider: String(readEnv('SMS_PROVIDER') || 'minimoth').trim().toLowerCase(),
-    minimoth_configured: isMiniMothConfigured(),
+    jwt_configured: jwtOk,
+    sms_provider: smsProvider,
+    minimoth_configured: minimothReady,
+    minimoth_available: Boolean(miniMothProbe?.available),
     cors_origins_configured: Boolean(readEnv('ALLOWED_ORIGIN') || readEnv('FRONTEND_URL') || readEnv('ADMIN_WEB_URL')),
+    config: {
+      minimoth_api_key_configured: miniMothKeyConfigured,
+      minimoth_api_url_configured: miniMothUrlExplicit,
+      minimoth_api_url_valid: miniMothUrlValid,
+      cron_secret_configured: cronSecretConfigured,
+      allowed_origin_configured: allowedOriginConfigured,
+      admin_web_url_configured: adminWebUrlConfigured,
+    },
+    services: {
+      functions: { ok: true, status: 200, runtime: 'nhost-functions' },
+      auth: authProbe,
+      storage: storageProbe,
+      graphql: hasuraProbe,
+      database: { ok: db.connected, schema_ready: db.schema_ready, error_code: db.error_code, latency_ms: db.latency_ms },
+      schema: { ok: db.schema_ready, missing_tables: Array.isArray(db.missing_tables) ? db.missing_tables : [] },
+      auth_config: { ok: jwtOk, jwt_configured: jwtOk },
+      otp_provider: {
+        ok: minimothReady ? Boolean(miniMothProbe?.available) : (smsProvider === 'msg91' && Boolean(readEnv('MSG91_AUTH_KEY'))),
+        provider: smsProvider,
+        configured: minimothReady,
+        available: Boolean(miniMothProbe?.available),
+        url_valid: miniMothUrlValid,
+        status: miniMothProbe?.status ?? 0,
+        error: miniMothProbe?.error ?? null,
+      },
+    },
     timestamp: new Date().toISOString(),
   };
 }
@@ -455,39 +716,205 @@ app.get('/api/auth/me', requireAuth, async (req, res) => {
   return res.status(401).json({ error: 'Invalid session.' });
 });
 
-app.post('/api/auth/logout', requireAuth, async (req, res) => {
+app.get('/api/farmers/me', requireAuth, requireRoles('farmer'), async (req, res) => {
+  if (!backendDb) return res.status(503).json({ error: 'Database not configured' });
+  const { data: farmer, error } = await backendDb
+    .from('farmers')
+    .select('id, farmer_code, full_name, mobile_number, village, district, credit_limit, opening_balance, total_purchase, total_paid, outstanding_balance, credit_status, whatsapp_consent, approval_status, is_approved, is_active, language')
+    .eq('id', req.user.farmer_id)
+    .maybeSingle();
+  if (error) return res.status(500).json({ error: error.message, code: 'DATABASE_ERROR' });
+  if (!farmer) return res.status(404).json({ error: 'Farmer profile not found.', code: 'FARMER_NOT_FOUND' });
+  return res.json({ role: 'farmer', farmer });
+});
+
+app.post('/api/auth/refresh', async (req, res) => {
   try {
-    if (backendDb) {
-      if (req.user.staff_id) {
-        const { data: st } = await backendDb
-          .from('staff_users')
-          .select('token_version')
-          .eq('id', req.user.staff_id)
-          .maybeSingle();
-        if (st) {
-          await backendDb
-            .from('staff_users')
-            .update({ token_version: Number(st.token_version || 1) + 1 })
-            .eq('id', req.user.staff_id);
+    if (!backendDb) return res.status(503).json({ error: 'Database not configured', code: 'DB_NOT_CONFIGURED' });
+    if (!isCookieOriginAllowed(req) && !req.body?.refresh_handle && !isAndroidNativeClient(req)) {
+      return res.status(403).json({ error: 'Origin not permitted for session refresh.', code: 'CORS_FORBIDDEN' });
+    }
+    const handle = extractRefreshHandle(req);
+    if (!handle) {
+      clearRefreshCookie(res);
+      return res.status(401).json({ error: 'No active session to refresh. Please sign in again.', code: 'MISSING_REFRESH_HANDLE' });
+    }
+    const handleHash = hashRefreshHandle(handle);
+    const { data: sessionRow, error: sessErr } = await backendDb
+      .from('farmer_sessions')
+      .select('*')
+      .eq('client_refresh_hash', handleHash)
+      .maybeSingle();
+
+    if (sessErr) {
+      return res.status(503).json({ error: 'Unable to validate session right now.', code: 'SESSION_STORE_ERROR' });
+    }
+    if (!sessionRow || sessionRow.revoked_at) {
+      clearRefreshCookie(res);
+      return res.status(401).json({ error: 'Session expired or revoked. Please sign in again.', code: 'SESSION_REVOKED' });
+    }
+
+    const { farmer, error: farmerBlocked } = await loadAndVerifyFarmerActive(sessionRow.farmer_id);
+    if (farmerBlocked) {
+      await backendDb
+        .from('farmer_sessions')
+        .update({ revoked_at: new Date().toISOString() })
+        .eq('id', sessionRow.id);
+      clearRefreshCookie(res);
+      return res.status(403).json({ error: farmerBlocked, code: 'FARMER_INACTIVE' });
+    }
+
+    const mmRefreshToken = decryptServerToken(sessionRow.mm_refresh_token_enc);
+    if (!mmRefreshToken) {
+      clearRefreshCookie(res);
+      return res.status(401).json({ error: 'Session expired. Please sign in again.', code: 'SESSION_EXPIRED' });
+    }
+
+    const fresh = await refreshMiniMothSession(mmRefreshToken);
+    if (!fresh.accessToken || !fresh.refreshToken) {
+      clearRefreshCookie(res);
+      return res.status(401).json({ error: 'Session refresh failed. Please sign in again.', code: 'SESSION_REFRESH_FAILED' });
+    }
+
+    const nextHandle = createRefreshHandle();
+    const nextHash = hashRefreshHandle(nextHandle);
+    const nowIso = new Date().toISOString();
+    const { error: updateErr } = await backendDb
+      .from('farmer_sessions')
+      .update({
+        mm_access_token_enc: encryptServerToken(fresh.accessToken),
+        mm_refresh_token_enc: encryptServerToken(fresh.refreshToken),
+        client_refresh_hash: nextHash,
+        expires_at: fresh.expiresAt,
+        last_rotated_at: nowIso,
+        updated_at: nowIso,
+      })
+      .eq('id', sessionRow.id);
+
+    if (updateErr) {
+      return res.status(503).json({ error: 'Unable to save rotated session.', code: 'SESSION_STORE_ERROR' });
+    }
+
+    setRefreshCookie(res, nextHandle);
+    await logAudit('farmer', farmer.id, 'farmer_session_refreshed', 'farmer_session', sessionRow.id, {
+      provider: 'minimoth',
+    });
+
+    const payload = {
+      access_token: fresh.accessToken,
+      expires_at: fresh.expiresAt,
+      provider: 'minimoth',
+      session_id: sessionRow.id,
+      role: 'farmer',
+      farmer,
+    };
+    if (isAndroidNativeClient(req)) {
+      payload.session_refresh_handle = nextHandle;
+    }
+    return res.json(payload);
+  } catch (err) {
+    if (err instanceof MiniMothError) {
+      if (err.status === 401) clearRefreshCookie(res);
+      return res.status(err.status).json({ error: err.message, code: err.code });
+    }
+    return res.status(500).json({ error: 'Session refresh failed.', code: 'SESSION_REFRESH_ERROR' });
+  }
+});
+
+app.post('/api/auth/logout', async (req, res) => {
+  try {
+    if (!isCookieOriginAllowed(req) && !req.body?.refresh_handle && !isAndroidNativeClient(req)) {
+      return res.status(403).json({ error: 'Origin not permitted for logout.', code: 'CORS_FORBIDDEN' });
+    }
+    const authHeader = req.headers.authorization || '';
+    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const handle = extractRefreshHandle(req);
+    let revoked = false;
+
+    if (backendDb && handle) {
+      const handleHash = hashRefreshHandle(handle);
+      const { data: sess } = await backendDb
+        .from('farmer_sessions')
+        .select('*')
+        .eq('client_refresh_hash', handleHash)
+        .maybeSingle();
+      if (sess) {
+        const mmAt = decryptServerToken(sess.mm_access_token_enc) || bearer;
+        const mmRt = decryptServerToken(sess.mm_refresh_token_enc);
+        if (sess.provider === 'minimoth' && mmAt && mmRt) {
+          await logoutMiniMothSession({ accessToken: mmAt, refreshToken: mmRt });
         }
-        await logAudit(req, 'USER_LOGOUT', 'staff', req.user.staff_id, { role: req.user.role });
-      } else if (req.user.farmer_id) {
-        const { data: fr, error: frErr } = await backendDb
-          .from('farmers')
-          .select('token_version')
-          .eq('id', req.user.farmer_id)
-          .maybeSingle();
-        if (!frErr && fr) {
-          await backendDb
-            .from('farmers')
-            .update({ token_version: Number(fr.token_version || 1) + 1 })
-            .eq('id', req.user.farmer_id);
-        }
-        await logAudit('farmer', req.user.farmer_id, 'USER_LOGOUT', 'farmer', req.user.farmer_id, {});
+        await backendDb
+          .from('farmer_sessions')
+          .update({ revoked_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+          .eq('id', sess.id);
+        await logAudit('farmer', sess.farmer_id, 'USER_LOGOUT', 'farmer_session', sess.id, { provider: 'minimoth' });
+        revoked = true;
       }
     }
+
+    if (bearer && !revoked) {
+      const alg = peekJwtAlgorithm(bearer);
+      if (alg === 'RS256' && backendDb) {
+        try {
+          const mmSession = await validateMiniMothSession(bearer);
+          const { data: sess } = await backendDb
+            .from('farmer_sessions')
+            .select('*')
+            .eq('provider_session_id', mmSession.sessionId)
+            .maybeSingle();
+          if (sess) {
+            const mmRt = decryptServerToken(sess.mm_refresh_token_enc);
+            if (mmRt) await logoutMiniMothSession({ accessToken: bearer, refreshToken: mmRt });
+            await backendDb
+              .from('farmer_sessions')
+              .update({ revoked_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+              .eq('id', sess.id);
+            await logAudit('farmer', sess.farmer_id, 'USER_LOGOUT', 'farmer_session', sess.id, { provider: 'minimoth' });
+          }
+        } catch {
+          // Token already invalid/expired; proceed to clear cookie cleanly.
+        }
+      } else if (jwtSecret && backendDb) {
+        try {
+          const decoded = jwt.verify(bearer, jwtSecret);
+          if (decoded.staff_id) {
+            const { data: st } = await backendDb
+              .from('staff_users')
+              .select('token_version')
+              .eq('id', decoded.staff_id)
+              .maybeSingle();
+            if (st) {
+              await backendDb
+                .from('staff_users')
+                .update({ token_version: Number(st.token_version || 1) + 1 })
+                .eq('id', decoded.staff_id);
+            }
+            await logAudit('staff', decoded.staff_id, 'USER_LOGOUT', 'staff', decoded.staff_id, { role: decoded.role });
+          } else if (decoded.farmer_id) {
+            const { data: fr } = await backendDb
+              .from('farmers')
+              .select('token_version')
+              .eq('id', decoded.farmer_id)
+              .maybeSingle();
+            if (fr) {
+              await backendDb
+                .from('farmers')
+                .update({ token_version: Number(fr.token_version || 1) + 1 })
+                .eq('id', decoded.farmer_id);
+            }
+            await logAudit('farmer', decoded.farmer_id, 'USER_LOGOUT', 'farmer', decoded.farmer_id, {});
+          }
+        } catch {
+          // Invalid token; still clear cookie cleanly.
+        }
+      }
+    }
+
+    clearRefreshCookie(res);
     res.json({ success: true, message: 'Signed out successfully.' });
   } catch (err) {
+    clearRefreshCookie(res);
     res.status(500).json({ error: err.message || 'Logout failed.' });
   }
 });
@@ -547,12 +974,56 @@ async function findFarmerByMobile(mobile10, columns = 'id, is_active, is_approve
     .maybeSingle();
 }
 
-app.post('/api/auth/farmer/send-otp', async (req, res) => {
+const otpInFlightMobiles = new Set();
+
+function classifyFarmerAccess(farmer) {
+  if (!farmer) {
+    return {
+      status: 404,
+      code: 'FARMER_NOT_REGISTERED',
+      error: 'Mobile number not registered. Please request approval.',
+    };
+  }
+  const approvalStatus = String(farmer.approval_status || '').trim().toLowerCase();
+  if (approvalStatus === 'rejected') {
+    return {
+      status: 403,
+      code: 'FARMER_REJECTED',
+      error: 'Your registration was rejected. Contact the administrator.',
+    };
+  }
+  if (approvalStatus === 'pending' || (approvalStatus !== 'approved' && farmer.is_approved === false)) {
+    return {
+      status: 403,
+      code: 'FARMER_PENDING_APPROVAL',
+      error: 'Your registration is awaiting admin approval.',
+    };
+  }
+  if (approvalStatus === 'suspended' || farmer.is_active === false) {
+    return {
+      status: 403,
+      code: 'FARMER_INACTIVE',
+      error: 'This farmer account is suspended or inactive. Please contact Sri Kumaran Agro Service.',
+    };
+  }
+  return null;
+}
+
+async function handleFarmerSendOtp(req, res) {
+  let lockMobile = null;
   try {
     if (!backendDb) return res.status(503).json({ error: 'Database not configured', code: 'DB_NOT_CONFIGURED' });
-    const mobile = normalizeIndianMobile10(req.body?.mobile_number);
+    const mobile = normalizeIndianMobile10(req.body?.mobile_number || req.body?.phone);
+    if (otpInFlightMobiles.has(mobile)) {
+      return res.status(429).json({
+        error: 'An OTP request is already in progress for this number. Please wait a few seconds.',
+        code: 'OTP_REQUEST_IN_PROGRESS',
+      });
+    }
+    otpInFlightMobiles.add(mobile);
+    lockMobile = mobile;
 
-    const { data: farmer, error: farmerErr } = await findFarmerByMobile(mobile, 'id, full_name, is_active, is_approved');
+    const { data: farmer, error: farmerErr } = await findFarmerByMobile(mobile, 'id, full_name, approval_status, is_active, is_approved');
     if (farmerErr) {
       return res.status(503).json({
         error: 'Unable to verify farmer account right now. Please try again shortly.',
@@ -560,25 +1031,9 @@ app.post('/api/auth/farmer/send-otp', async (req, res) => {
       });
     }
 
-    if (!farmer) {
-      return res.status(404).json({
-        error: 'This mobile number is not registered with Sri Kumaran Agro Service. Please submit a New Farmer Request Approval.',
-        code: 'FARMER_NOT_REGISTERED',
-      });
-    }
-
-    if (farmer.is_active === false) {
-      return res.status(403).json({
-        error: 'This farmer account is suspended or inactive. Please contact Sri Kumaran Agro Service.',
-        code: 'FARMER_INACTIVE',
-      });
-    }
-
-    if (farmer.is_approved === false) {
-      return res.status(403).json({
-        error: 'Your farmer account is pending admin approval. Please contact Sri Kumaran Agro Service or wait for approval before signing in.',
-        code: 'FARMER_PENDING_APPROVAL',
-      });
+    const blocked = classifyFarmerAccess(farmer);
+    if (blocked) {
+      return res.status(blocked.status).json({ error: blocked.error, code: blocked.code });
     }
 
     const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
@@ -635,6 +1090,7 @@ app.post('/api/auth/farmer/send-otp', async (req, res) => {
         mobile_number: mobile,
         otp_hash: refHash,
         salt: 'provider:minimoth',
+        provider_otp_id: sent.otpId || null,
         attempts: 0,
         max_attempts: 5,
         expires_at: expiresAt,
@@ -712,8 +1168,13 @@ app.post('/api/auth/farmer/send-otp', async (req, res) => {
       return res.status(err.status).json({ error: err.message, code: err.code });
     }
     res.status(500).json({ error: err.message || 'Unable to send OTP.', code: 'OTP_SEND_ERROR' });
+  } finally {
+    if (lockMobile) otpInFlightMobiles.delete(lockMobile);
   }
-});
+}
+
+app.post('/api/auth/farmer/send-otp', handleFarmerSendOtp);
+app.post('/api/auth/send-otp', handleFarmerSendOtp);
 
 // ─── MiniMoth OTP Delivery Status (Official GET /v1/otp/status/:otp_id) ───────
 app.get('/api/auth/farmer/otp-status/:otp_id', async (req, res) => {
@@ -734,11 +1195,11 @@ app.get('/api/auth/farmer/otp-status/:otp_id', async (req, res) => {
 });
 
 // ─── Farmer OTP Verify (Official MiniMoth API or scrypt-hashed MSG91 challenge) ──
-app.post('/api/auth/farmer/verify-otp', async (req, res) => {
+async function handleFarmerVerifyOtp(req, res) {
   try {
     if (!backendDb || !jwtSecret) return res.status(503).json({ error: 'Server not configured', code: 'SERVER_NOT_CONFIGURED' });
-    const mobile = normalizeIndianMobile10(req.body?.mobile_number);
-    const otp = String(req.body?.otp || '').trim();
+    const mobile = normalizeIndianMobile10(req.body?.mobile_number || req.body?.phone);
+    const otp = String(req.body?.otp || req.body?.code || '').trim();
     if (!/^\d{6}$/.test(otp)) {
       return res.status(400).json({ error: 'Enter the 6-digit OTP sent to your mobile.', code: 'INVALID_OTP_FORMAT' });
     }
@@ -751,23 +1212,9 @@ app.post('/api/auth/farmer/verify-otp', async (req, res) => {
         code: 'DATABASE_ERROR',
       });
     }
-    if (!farmer) {
-      return res.status(404).json({
-        error: 'This mobile number is not registered with Sri Kumaran Agro Service. Please submit a New Farmer Request Approval.',
-        code: 'FARMER_NOT_REGISTERED',
-      });
-    }
-    if (farmer.is_active === false) {
-      return res.status(403).json({
-        error: 'Farmer account is inactive or suspended. Please contact Sri Kumaran Agro Service.',
-        code: 'FARMER_INACTIVE',
-      });
-    }
-    if (farmer.is_approved === false) {
-      return res.status(403).json({
-        error: 'Your farmer account is pending admin approval. Please wait for approval before signing in.',
-        code: 'FARMER_PENDING_APPROVAL',
-      });
+    const blocked = classifyFarmerAccess(farmer);
+    if (blocked) {
+      return res.status(blocked.status).json({ error: blocked.error, code: blocked.code });
     }
 
     const { data: challenge, error: challengeErr } = await backendDb
@@ -796,12 +1243,11 @@ app.post('/api/auth/farmer/verify-otp', async (req, res) => {
     }
 
     const isMiniMothChallenge = challenge.salt === 'provider:minimoth';
-    let verifiedIdentityId = null;
+    let verifiedMiniMoth = null;
 
     if (isMiniMothChallenge) {
       try {
-        const verified = await verifyMiniMothOtp(mobile, otp);
-        verifiedIdentityId = verified?.identityId || null;
+        verifiedMiniMoth = await verifyMiniMothOtp(mobile, otp);
       } catch (err) {
         if (err instanceof MiniMothError) {
           if (err.incrementAttempt) {
@@ -857,7 +1303,6 @@ app.post('/api/auth/farmer/verify-otp', async (req, res) => {
       }
     }
 
-    // Atomically consume challenge to prevent concurrent replay attacks
     const { data: consumed } = await backendDb
       .from('otp_challenges')
       .update({ consumed_at: new Date().toISOString() })
@@ -870,17 +1315,63 @@ app.post('/api/auth/farmer/verify-otp', async (req, res) => {
       return res.status(400).json({ error: 'OTP has already been used. Please request a new OTP.', code: 'OTP_ALREADY_USED' });
     }
 
-    // Record stable MiniMoth <-> Farmer identity mapping (non-fatal if migration not yet executed)
     try {
       await backendDb.from('farmer_auth_identities').upsert({
         farmer_id: farmer.id,
         phone_e164: `+91${mobile}`,
         provider: isMiniMothChallenge ? 'minimoth' : 'msg91',
-        provider_identity_id: verifiedIdentityId,
+        provider_identity_id: verifiedMiniMoth?.identityId || null,
         last_verified_at: new Date().toISOString(),
       }, { onConflict: 'phone_e164' });
     } catch {
       // Optional identity table may not exist yet before SQL migration is run
+    }
+
+    if (isMiniMothChallenge && verifiedMiniMoth?.accessToken && verifiedMiniMoth?.refreshToken) {
+      const refreshHandle = createRefreshHandle();
+      const refreshHash = hashRefreshHandle(refreshHandle);
+      const { data: sessionRow, error: sessInsertErr } = await backendDb
+        .from('farmer_sessions')
+        .insert({
+          farmer_id: farmer.id,
+          phone_e164: `+91${mobile}`,
+          provider: 'minimoth',
+          provider_session_id: verifiedMiniMoth.sessionId || null,
+          provider_identity_id: verifiedMiniMoth.identityId || null,
+          mm_access_token_enc: encryptServerToken(verifiedMiniMoth.accessToken),
+          mm_refresh_token_enc: encryptServerToken(verifiedMiniMoth.refreshToken),
+          client_refresh_hash: refreshHash,
+          expires_at: verifiedMiniMoth.expiresAt,
+        })
+        .select('id')
+        .maybeSingle();
+
+      if (sessInsertErr || !sessionRow) {
+        return res.status(503).json({
+          error: 'Unable to establish secure session store. Apply farmer_sessions migration and retry.',
+          code: 'SESSION_STORE_UNAVAILABLE',
+        });
+      }
+
+      setRefreshCookie(res, refreshHandle);
+      await logAudit('farmer', farmer.id, 'farmer_otp_verified', 'farmer', farmer.id, {
+        provider: 'minimoth',
+        session_id: sessionRow.id,
+      });
+
+      const responsePayload = {
+        access_token: verifiedMiniMoth.accessToken,
+        expires_at: verifiedMiniMoth.expiresAt,
+        provider: 'minimoth',
+        session_id: sessionRow.id,
+        role: 'farmer',
+        farmer,
+        is_new_farmer: false,
+      };
+      if (isAndroidNativeClient(req)) {
+        responsePayload.session_refresh_handle = refreshHandle;
+      }
+      return res.json(responsePayload);
     }
 
     const tv = Number(farmer.token_version || 1);
@@ -908,21 +1399,24 @@ app.post('/api/auth/farmer/verify-otp', async (req, res) => {
     }
     res.status(500).json({ error: err.message || 'Verification failed.', code: 'OTP_VERIFY_ERROR' });
   }
-});
+}
 
-// ─── Farmer Registration Request (Admin review notification; never grants login without OTP) ──
+app.post('/api/auth/farmer/verify-otp', handleFarmerVerifyOtp);
+app.post('/api/auth/verify-otp', handleFarmerVerifyOtp);
+
+// ─── Farmer Registration Request (Persisted as pending approval; never grants login without OTP) ──
 app.post('/api/auth/farmer/register-request', async (req, res) => {
   try {
     if (!backendDb) return res.status(503).json({ error: 'Database not configured', code: 'DB_NOT_CONFIGURED' });
     const fullName = String(req.body?.full_name || '').trim().slice(0, 80);
     const village = String(req.body?.village || '').trim().slice(0, 80);
     const district = String(req.body?.district || '').trim().slice(0, 80);
-    const mobile = normalizeIndianMobile10(req.body?.mobile_number);
+    const mobile = normalizeIndianMobile10(req.body?.mobile_number || req.body?.phone);
     if (!fullName) {
       return res.status(400).json({ error: 'Full name is required.', code: 'NAME_REQUIRED' });
     }
 
-    const { data: existing, error: existingErr } = await findFarmerByMobile(mobile, 'id, is_active, is_approved');
+    const { data: existing, error: existingErr } = await findFarmerByMobile(mobile, 'id, approval_status, is_active, is_approved');
     if (existingErr) {
       return res.status(503).json({
         error: 'Unable to check existing registration right now. Please try again shortly.',
@@ -931,32 +1425,90 @@ app.post('/api/auth/farmer/register-request', async (req, res) => {
     }
 
     if (existing) {
+      const approvalStatus = String(existing.approval_status || '').toLowerCase();
+      if (approvalStatus === 'rejected') {
+        return res.status(403).json({
+          success: false,
+          already_registered: true,
+          approval_status: 'rejected',
+          code: 'FARMER_REJECTED',
+          error: 'Your registration was rejected. Contact the administrator.',
+        });
+      }
+      if (approvalStatus === 'pending' || (approvalStatus !== 'approved' && existing.is_approved === false)) {
+        return res.json({
+          success: true,
+          already_registered: true,
+          approval_status: 'pending',
+          message: 'Your registration is awaiting admin approval.',
+        });
+      }
+      if (approvalStatus === 'suspended' || existing.is_active === false) {
+        return res.status(403).json({
+          success: false,
+          already_registered: true,
+          approval_status: 'suspended',
+          error: 'This account is currently inactive. Please contact Sri Kumaran Agro Service.',
+        });
+      }
       return res.json({
         success: true,
         already_registered: true,
-        message: existing.is_active === false
-          ? 'This account is currently inactive. Please contact Sri Kumaran Agro Service.'
-          : existing.is_approved === false
-            ? 'Your registration request is already pending admin approval. Please wait for approval before signing in.'
-            : 'This mobile number is already registered and approved. Use Send OTP to sign in.',
+        approval_status: 'approved',
+        message: 'This mobile number is already registered and approved. Use Send OTP to sign in.',
       });
     }
 
-    await logAudit('public', null, 'farmer_registration_requested', 'farmer', null, {
+    const pendingCode = `PEND-${mobile.slice(-4)}-${Date.now().toString().slice(-5)}`;
+    const { data: created, error: createErr } = await backendDb
+      .from('farmers')
+      .insert({
+        farmer_code: pendingCode,
+        full_name: fullName,
+        mobile_number: mobile,
+        village,
+        district,
+        approval_status: 'pending',
+        is_approved: false,
+        is_active: false,
+      })
+      .select('id, farmer_code, approval_status')
+      .maybeSingle();
+
+    if (createErr) {
+      if (createErr.code === '23505') {
+        return res.json({
+          success: true,
+          already_registered: true,
+          approval_status: 'pending',
+          message: 'Your registration is awaiting admin approval.',
+        });
+      }
+      return res.status(503).json({
+        error: 'Unable to save registration request right now. Please try again shortly.',
+        code: 'DATABASE_ERROR',
+      });
+    }
+
+    await logAudit('public', null, 'farmer_registration_requested', 'farmer', created?.id || null, {
       mobile_last4: mobile.slice(-4),
       village,
       district,
     });
-    await backendDb.from('notifications').insert({
+    const noteText = `${fullName} (${village || district || 'Location pending'}) requested account access.`;
+    await safeDb(backendDb.from('notifications').insert({
       title: 'New Farmer Registration Request',
-      message: `${fullName} (${village || district || 'Location pending'}) requested account access.`,
+      body: noteText,
+      message: noteText,
       category: 'registration',
       is_read: false,
-    });
+    }));
 
     res.status(201).json({
       success: true,
-      message: 'Registration request submitted. An admin will review and approve your account before you can sign in with OTP.',
+      approval_status: 'pending',
+      farmer_id: created?.id || null,
+      message: 'Your registration is awaiting admin approval.',
     });
   } catch (err) {
     if (err instanceof MiniMothError) {
@@ -1285,7 +1837,7 @@ app.get('/api/farmer/dashboard', requireAuth, requireRoles('farmer'), async (req
     backendDb.from('bills').select('*').eq('farmer_id', farmerId).order('bill_date', { ascending: false }).limit(1).maybeSingle(),
     backendDb.from('bills').select('id, bill_number, bill_date, due_date, total_amount, amount_paid, balance_due, is_cancelled').eq('farmer_id', farmerId).order('due_date', { ascending: true }),
     backendDb.from('payments').select('amount_paid, payment_date, created_at, status').eq('farmer_id', farmerId).order('payment_date', { ascending: false }),
-    backendDb.from('payment_reminder_settings').select('default_due_days, timezone').eq('id', 1).maybeSingle(),
+    safeDb(backendDb.from('payment_reminder_settings').select('default_due_days, timezone').limit(1).maybeSingle(), { data: null, error: null }),
   ]);
   if (farmerErr) return res.status(500).json({ error: farmerErr.message, code: 'DATABASE_ERROR' });
   if (!farmer) return res.status(404).json({ error: 'Farmer profile not found.', code: 'FARMER_NOT_FOUND' });
@@ -1455,8 +2007,15 @@ app.post('/api/admin/farmers', requireAuth, requireRoles('master_admin', 'branch
         credit_limit: creditLimit,
         opening_balance: openingBalance,
         outstanding_balance: openingBalance,
+        total_purchases: 0,
+        total_purchase: 0,
+        whatsapp_opt_in: true,
+        whatsapp_consent: true,
+        approval_status: 'approved',
         is_approved: true,
         is_active: true,
+        approved_at: new Date().toISOString(),
+        approved_by: req.user.staff_id || null,
         created_by: req.user.staff_id || null,
       })
       .select()
@@ -1470,9 +2029,11 @@ app.post('/api/admin/farmers', requireAuth, requireRoles('master_admin', 'branch
     }
 
     if (openingBalance > 0) {
+      const todayIso = new Date().toISOString().slice(0, 10);
       await backendDb.from('account_ledger').insert({
         farmer_id: data.id,
-        txn_date: new Date().toISOString().slice(0, 10),
+        entry_date: todayIso,
+        txn_date: todayIso,
         entry_type: 'debit',
         reference_number: `OPEN-${data.farmer_code}`,
         description: 'Opening Balance',
@@ -1494,20 +2055,68 @@ app.post('/api/admin/farmers', requireAuth, requireRoles('master_admin', 'branch
 });
 
 app.patch('/api/admin/farmers/:id/status', requireAuth, requireRoles('master_admin', 'branch_manager'), async (req, res) => {
-  const isActive = Boolean(req.body?.is_active);
+  const rawApproval = String(req.body?.approval_status || '').trim().toLowerCase();
+  const hasExplicitApproval = ['approved', 'rejected', 'pending', 'suspended'].includes(rawApproval);
   const { data: existing } = await backendDb
     .from('farmers')
-    .select('id, token_version')
+    .select('id, token_version, approval_status, is_active, is_approved')
     .eq('id', req.params.id)
     .maybeSingle();
   if (!existing) return res.status(404).json({ error: 'Farmer not found.' });
 
-  const updates = {
-    is_active: isActive,
-    updated_at: new Date().toISOString(),
-  };
-  if (!isActive) {
-    updates.token_version = Number(existing.token_version || 1) + 1;
+  const nowIso = new Date().toISOString();
+  const updates = { updated_at: nowIso };
+  let isActive;
+  let auditAction = 'FARMER_STATUS_UPDATED';
+  let notifyTitle = null;
+  let notifyBody = null;
+
+  if (hasExplicitApproval) {
+    updates.approval_status = rawApproval;
+    if (rawApproval === 'approved') {
+      isActive = req.body?.is_active !== false;
+      updates.is_approved = true;
+      updates.is_active = isActive;
+      updates.approved_at = nowIso;
+      updates.approved_by = req.user.staff_id || null;
+      updates.rejected_reason = null;
+      auditAction = 'FARMER_APPROVED';
+      notifyTitle = 'Account Approved';
+      notifyBody = 'Your Sri Kumaran Agro Service account is approved. You can now sign in with mobile OTP.';
+    } else if (rawApproval === 'rejected') {
+      isActive = false;
+      updates.is_approved = false;
+      updates.is_active = false;
+      updates.rejected_reason = String(req.body?.reason || '').trim().slice(0, 200) || null;
+      updates.token_version = Number(existing.token_version || 1) + 1;
+      auditAction = 'FARMER_REJECTED';
+      notifyTitle = 'Registration Rejected';
+      notifyBody = 'Your registration was rejected. Contact the administrator.';
+    } else if (rawApproval === 'suspended') {
+      isActive = false;
+      updates.is_active = false;
+      updates.token_version = Number(existing.token_version || 1) + 1;
+      auditAction = 'FARMER_SUSPENDED';
+    } else {
+      isActive = false;
+      updates.is_approved = false;
+      updates.is_active = false;
+      updates.token_version = Number(existing.token_version || 1) + 1;
+    }
+  } else {
+    isActive = Boolean(req.body?.is_active);
+    updates.is_active = isActive;
+    if (isActive && existing.approval_status === 'pending') {
+      updates.approval_status = 'approved';
+      updates.is_approved = true;
+      updates.approved_at = nowIso;
+      updates.approved_by = req.user.staff_id || null;
+      notifyTitle = 'Account Approved';
+      notifyBody = 'Your Sri Kumaran Agro Service account is approved. You can now sign in with mobile OTP.';
+    } else if (!isActive) {
+      updates.token_version = Number(existing.token_version || 1) + 1;
+    }
+    auditAction = isActive ? 'FARMER_ACTIVATED' : 'FARMER_SUSPENDED';
   }
 
   const { data, error } = await backendDb
@@ -1517,7 +2126,23 @@ app.patch('/api/admin/farmers/:id/status', requireAuth, requireRoles('master_adm
     .select()
     .single();
   if (error) return res.status(400).json({ error: error.message });
-  await logAudit(req, isActive ? 'FARMER_ACTIVATED' : 'FARMER_SUSPENDED', 'farmer', data.id, { is_active: isActive });
+
+  if (notifyTitle && notifyBody) {
+    await safeDb(backendDb.from('notifications').insert({
+      farmer_id: data.id,
+      title: notifyTitle,
+      body: notifyBody,
+      message: notifyBody,
+      category: 'registration',
+      is_read: false,
+    }));
+  }
+
+  await logAudit(req, auditAction, 'farmer', data.id, {
+    approval_status: data.approval_status,
+    is_approved: data.is_approved,
+    is_active: data.is_active,
+  });
   res.json(data);
 });
 

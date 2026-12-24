@@ -55,5 +55,5 @@ expiresIn = 2592000
 [storage]
 version = "0.6.1"
 
-[functions]
-node.version = 20
+[functions.node]
+version = 20

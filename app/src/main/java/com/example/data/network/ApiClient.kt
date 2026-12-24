@@ -33,6 +33,11 @@ data class BackendHealthResult(
     val providerName: String? = null,
     val miniMothConfigured: Boolean? = null,
     val schemaReady: Boolean? = null,
+    val functionsHealthy: Boolean? = null,
+    val authHealthy: Boolean? = null,
+    val graphqlHealthy: Boolean? = null,
+    val databaseHealthy: Boolean? = null,
+    val miniMothAvailable: Boolean? = null,
 ) {
     val isConnected: Boolean get() = status == BackendHealthStatus.CONNECTED
 }
@@ -60,6 +65,8 @@ object BackendHealthClassifier {
         body: String?,
         miniMothConfigured: Boolean? = null,
         hasuraHealthy: Boolean? = null,
+        authHealthy: Boolean? = null,
+        storageHealthy: Boolean? = null,
         nhostSubdomain: String? = null,
         nhostRegion: String? = null,
     ): BackendHealthResult {
@@ -85,9 +92,29 @@ object BackendHealthClassifier {
             ?.mapNotNull { (it as? String)?.trim()?.takeIf(String::isNotEmpty) }
             .orEmpty()
         val okFlag = json?.get("ok") as? Boolean ?: false
-        val miniMothFlag = (json?.get("minimoth_configured") as? Boolean) ?: miniMothConfigured
+        val servicesMap = json?.get("services") as? Map<*, *>
+        val svcAuth = servicesMap?.get("auth") as? Map<*, *>
+        val svcGraphql = servicesMap?.get("graphql") as? Map<*, *>
+        val svcDatabase = servicesMap?.get("database") as? Map<*, *>
+        val svcFunctions = servicesMap?.get("functions") as? Map<*, *>
+        val svcOtp = servicesMap?.get("otp_provider") as? Map<*, *>
         val isFunctionMissing = httpCode == 404 ||
             (httpCode in 500..599 && json == null && rawBodyTrimmed.contains("item not found", ignoreCase = true))
+
+        val authOk = (svcAuth?.get("ok") as? Boolean) ?: authHealthy
+        val graphqlOk = (svcGraphql?.get("ok") as? Boolean) ?: hasuraHealthy
+        val dbOk = (svcDatabase?.get("ok") as? Boolean)
+            ?: if (json != null && json.containsKey("database_reachable")) dbReachable else null
+        val fnOk = if (isFunctionMissing) {
+            false
+        } else {
+            (svcFunctions?.get("ok") as? Boolean) ?: if (httpCode in 200..299 && json != null) true else null
+        }
+        val miniMothFlag = (json?.get("minimoth_configured") as? Boolean)
+            ?: (svcOtp?.get("configured") as? Boolean)
+            ?: miniMothConfigured
+        val miniMothAvail = (json?.get("minimoth_available") as? Boolean)
+            ?: (svcOtp?.get("available") as? Boolean)
 
         if (isFunctionMissing) {
             val targetLabel = if (!nhostSubdomain.isNullOrBlank() && !nhostRegion.isNullOrBlank()) {
@@ -95,10 +122,22 @@ object BackendHealthClassifier {
             } else {
                 ""
             }
+            val serviceSummary = buildList {
+                authHealthy?.let { add("Auth: ${if (it) "OK" else "DOWN"}") }
+                storageHealthy?.let { add("Storage: ${if (it) "OK" else "DOWN"}") }
+                hasuraHealthy?.let { add("Hasura/DB: ${if (it) "OK" else "DOWN"}") }
+                add("Functions: NOT DEPLOYED")
+            }.joinToString(" · ")
             val detail = when (hasuraHealthy) {
-                true -> "Nhost PostgreSQL/Hasura is online$targetLabel, but the Nhost Functions API (/v1/api/health) is not deployed yet (HTTP $httpCode). Deploy nhost/functions/ to connect."
-                false -> "Nhost Functions API is not deployed or unreachable$targetLabel (HTTP $httpCode), and Hasura GraphQL did not respond."
-                null -> "Nhost Functions API (/v1/api/health) was not found$targetLabel (HTTP $httpCode). Deploy nhost/functions/ to connect."
+                true -> {
+                    val extras = if (serviceSummary.isNotBlank()) " [$serviceSummary]" else ""
+                    "Nhost PostgreSQL/Hasura is online$targetLabel$extras, but the Nhost Functions API (/v1/api/health) is not deployed yet (HTTP $httpCode). Deploy nhost/functions/ to connect."
+                }
+                false -> {
+                    val extras = if (serviceSummary.isNotBlank()) " [$serviceSummary]" else ""
+                    "Nhost Functions API is not deployed or unreachable$targetLabel$extras (HTTP $httpCode), and Hasura GraphQL did not respond."
+                }
+                null -> "Nhost Functions API (/v1/api/health) was not found$targetLabel [$serviceSummary] (HTTP $httpCode). Deploy nhost/functions/ to connect."
             }
             return BackendHealthResult(
                 status = BackendHealthStatus.FUNCTION_NOT_DEPLOYED,
@@ -107,6 +146,11 @@ object BackendHealthClassifier {
                 providerName = provider,
                 miniMothConfigured = miniMothFlag,
                 schemaReady = false,
+                functionsHealthy = false,
+                authHealthy = authOk,
+                graphqlHealthy = graphqlOk,
+                databaseHealthy = dbOk,
+                miniMothAvailable = miniMothAvail,
             )
         }
 
@@ -124,6 +168,11 @@ object BackendHealthClassifier {
                 providerName = provider,
                 miniMothConfigured = miniMothFlag,
                 schemaReady = false,
+                functionsHealthy = fnOk,
+                authHealthy = authOk,
+                graphqlHealthy = graphqlOk,
+                databaseHealthy = dbOk,
+                miniMothAvailable = miniMothAvail,
             )
         }
 
@@ -137,6 +186,11 @@ object BackendHealthClassifier {
                 detail = rawError.ifBlank { "Could not reach the Nhost PostgreSQL database through Hasura GraphQL." },
                 providerName = provider,
                 miniMothConfigured = miniMothFlag,
+                functionsHealthy = fnOk,
+                authHealthy = authOk,
+                graphqlHealthy = graphqlOk,
+                databaseHealthy = false,
+                miniMothAvailable = miniMothAvail,
             )
         }
 
@@ -148,6 +202,11 @@ object BackendHealthClassifier {
                 providerName = provider,
                 miniMothConfigured = miniMothFlag,
                 schemaReady = false,
+                functionsHealthy = false,
+                authHealthy = authOk,
+                graphqlHealthy = graphqlOk,
+                databaseHealthy = dbOk,
+                miniMothAvailable = miniMothAvail,
             )
         }
 
@@ -159,6 +218,11 @@ object BackendHealthClassifier {
                 providerName = provider,
                 miniMothConfigured = miniMothFlag,
                 schemaReady = false,
+                functionsHealthy = fnOk,
+                authHealthy = authOk,
+                graphqlHealthy = false,
+                databaseHealthy = dbOk,
+                miniMothAvailable = miniMothAvail,
             )
         }
 
@@ -181,6 +245,11 @@ object BackendHealthClassifier {
                 providerName = provider,
                 miniMothConfigured = miniMothFlag,
                 schemaReady = false,
+                functionsHealthy = fnOk,
+                authHealthy = authOk,
+                graphqlHealthy = graphqlOk,
+                databaseHealthy = dbOk,
+                miniMothAvailable = miniMothAvail,
             )
         }
 
@@ -193,6 +262,11 @@ object BackendHealthClassifier {
                 providerName = provider,
                 miniMothConfigured = miniMothFlag,
                 schemaReady = true,
+                functionsHealthy = fnOk ?: true,
+                authHealthy = authOk,
+                graphqlHealthy = graphqlOk,
+                databaseHealthy = dbOk ?: true,
+                miniMothAvailable = miniMothAvail,
             )
         }
 
@@ -204,6 +278,11 @@ object BackendHealthClassifier {
                 providerName = provider,
                 miniMothConfigured = miniMothFlag,
                 schemaReady = schemaReady,
+                functionsHealthy = false,
+                authHealthy = authOk,
+                graphqlHealthy = graphqlOk,
+                databaseHealthy = dbOk,
+                miniMothAvailable = miniMothAvail,
             )
         }
 
@@ -214,6 +293,11 @@ object BackendHealthClassifier {
             providerName = provider,
             miniMothConfigured = miniMothFlag,
             schemaReady = schemaReady,
+            functionsHealthy = fnOk,
+            authHealthy = authOk,
+            graphqlHealthy = graphqlOk,
+            databaseHealthy = dbOk,
+            miniMothAvailable = miniMothAvail,
         )
     }
 }
@@ -406,13 +490,40 @@ class ApiClient(private val tokenProvider: () -> String?) {
             val (code, body) = healthClient.newCall(req).execute().use { resp ->
                 resp.code to resp.body?.string()
             }
-            val needsHasuraCheck = (code == 404 || (code in 500..599 && body?.contains("item not found", ignoreCase = true) == true)) &&
+            val isMinimalHealth = code in 200..299 &&
+                body != null &&
+                !body.contains("database_reachable", ignoreCase = true) &&
                 sub.isNotBlank() && reg.isNotBlank()
-            val hasuraHealthy = if (needsHasuraCheck) probeHasuraHealthz(sub, reg) else null
+            val needsServiceCheck = (code == 404 || (code in 500..599 && body?.contains("item not found", ignoreCase = true) == true)) &&
+                sub.isNotBlank() && reg.isNotBlank()
+            val hasuraHealthy = if (needsServiceCheck) probeUrlOk("https://$sub.hasura.$reg.nhost.run/healthz") else null
+            val authHealthy = if (needsServiceCheck) probeUrlOk("https://$sub.auth.$reg.nhost.run/v1/healthz") else null
+            val storageHealthy = if (needsServiceCheck) probeUrlOk("https://$sub.storage.$reg.nhost.run/healthz") else null
+            // Follow up missing OR minimal /v1/api/health with /v1/health for full 6-service status
+            if (needsServiceCheck || isMinimalHealth) {
+                val (altCode, altBody) = fetchHealthRaw("https://$sub.functions.$reg.nhost.run/v1/health")
+                val altMissing = altCode == 0 || altCode == 404 ||
+                    (altCode in 500..599 && altBody?.contains("item not found", ignoreCase = true) == true)
+                val altHasDetails = altBody != null &&
+                    (altBody.contains("database_reachable", ignoreCase = true) || altBody.contains("\"services\"", ignoreCase = true))
+                if (!altMissing && altBody != null && (needsServiceCheck || altHasDetails)) {
+                    return@withContext BackendHealthClassifier.classifyHealthResponse(
+                        httpCode = altCode,
+                        body = altBody,
+                        hasuraHealthy = hasuraHealthy,
+                        authHealthy = authHealthy,
+                        storageHealthy = storageHealthy,
+                        nhostSubdomain = sub,
+                        nhostRegion = reg,
+                    )
+                }
+            }
             BackendHealthClassifier.classifyHealthResponse(
                 httpCode = code,
                 body = body,
                 hasuraHealthy = hasuraHealthy,
+                authHealthy = authHealthy,
+                storageHealthy = storageHealthy,
                 nhostSubdomain = sub,
                 nhostRegion = reg,
             )
@@ -431,9 +542,22 @@ class ApiClient(private val tokenProvider: () -> String?) {
         }
     }
 
-    private fun probeHasuraHealthz(subdomain: String, region: String): Boolean? = try {
+    private fun fetchHealthRaw(url: String): Pair<Int, String?> = try {
         val req = Request.Builder()
-            .url("https://$subdomain.hasura.$region.nhost.run/healthz")
+            .url(url)
+            .cacheControl(okhttp3.CacheControl.FORCE_NETWORK)
+            .header("Accept", "application/json")
+            .header("Cache-Control", "no-cache")
+            .get()
+            .build()
+        healthClient.newCall(req).execute().use { resp -> resp.code to resp.body?.string() }
+    } catch (_: Exception) {
+        0 to null
+    }
+
+    private fun probeUrlOk(url: String): Boolean = try {
+        val req = Request.Builder()
+            .url(url)
             .cacheControl(okhttp3.CacheControl.FORCE_NETWORK)
             .get()
             .build()

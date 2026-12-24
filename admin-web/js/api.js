@@ -96,12 +96,24 @@ export function isConfigPlaceholder() {
   return getMissingSettings().length > 0;
 }
 
+async function probeSimpleOk(url, timeoutMs = 5000) {
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    const res = await fetch(url, { cache: 'no-store', signal: ctrl.signal });
+    clearTimeout(timer);
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 export async function checkBackendHealth() {
   const missing = getMissingSettings();
   if (missing.length > 0) {
     return {
       connected: false,
-      status: 'BACKEND NOT CONFIGURED',
+      status: 'CONFIGURATION_ERROR',
       detail: `Missing or invalid Nhost settings in config.js: ${missing.join(', ')}.`,
       missing,
     };
@@ -112,7 +124,8 @@ export async function checkBackendHealth() {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     const res = await fetch(`${cfg.apiBaseUrl}/api/health`, {
-      headers: { Accept: 'application/json' },
+      cache: 'no-store',
+      headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' },
       signal: ctrl.signal,
     });
     clearTimeout(timer);
@@ -125,37 +138,46 @@ export async function checkBackendHealth() {
     const missingTables = Array.isArray(obj.missing_tables) ? obj.missing_tables : [];
     const fnMissing = res.status === 404 || (res.status >= 500 && !d && /item not found/i.test(text));
     if (fnMissing) {
+      let summary = '';
+      if (cfg.nhostSubdomain && cfg.nhostRegion) {
+        const [authOk, storageOk, hasuraOk] = await Promise.all([
+          probeSimpleOk(`https://${cfg.nhostSubdomain}.auth.${cfg.nhostRegion}.nhost.run/v1/healthz`),
+          probeSimpleOk(`https://${cfg.nhostSubdomain}.storage.${cfg.nhostRegion}.nhost.run/healthz`),
+          probeSimpleOk(`https://${cfg.nhostSubdomain}.hasura.${cfg.nhostRegion}.nhost.run/healthz`),
+        ]);
+        summary = ` [Auth: ${authOk ? 'OK' : 'DOWN'} · Storage: ${storageOk ? 'OK' : 'DOWN'} · Hasura/DB: ${hasuraOk ? 'OK' : 'DOWN'}]`;
+      }
       return {
         connected: false,
-        status: 'BACKEND SERVICE ERROR',
-        detail: `Nhost Functions API (/v1/api/health) is not deployed yet (HTTP ${res.status}). Deploy nhost/functions/ to connect.`,
+        status: 'BACKEND_SERVICE_ERROR',
+        detail: `Nhost Functions API (/v1/api/health) is not deployed yet (HTTP ${res.status})${summary}. Deploy nhost/functions/ to connect.`,
         missing: [],
       };
     }
     if (res.status === 401 || res.status === 403 || code === 'DATABASE_CREDENTIALS_MISSING' || code === 'NHOST_AUTH_FAILED') {
-      return { connected: false, status: 'AUTHENTICATION ERROR', detail: errMsg || 'Verify NHOST_ADMIN_SECRET and JWT configuration on Nhost.', missing: [] };
+      return { connected: false, status: 'AUTHENTICATION_ERROR', detail: errMsg || 'Verify NHOST_ADMIN_SECRET and JWT configuration on Nhost.', missing: [] };
     }
     if (code === 'DATABASE_TIMEOUT' || code === 'DATABASE_NETWORK_ERROR' || code === 'DATABASE_REQUEST_FAILED') {
-      return { connected: false, status: 'CONNECTION ERROR', detail: errMsg || 'Could not reach Nhost PostgreSQL via Hasura GraphQL.', missing: [] };
+      return { connected: false, status: 'CONNECTION_ERROR', detail: errMsg || 'Could not reach Nhost PostgreSQL via Hasura GraphQL.', missing: [] };
     }
     if (res.status >= 500 && !d) {
-      return { connected: false, status: 'BACKEND SERVICE ERROR', detail: text.trim().slice(0, 160) || `Backend service error (HTTP ${res.status}).`, missing: [] };
+      return { connected: false, status: 'BACKEND_SERVICE_ERROR', detail: text.trim().slice(0, 160) || `Backend service error (HTTP ${res.status}).`, missing: [] };
     }
     if (code === 'GRAPHQL_ENDPOINT_MISSING') {
-      return { connected: false, status: 'BACKEND SERVICE ERROR', detail: errMsg || 'Nhost Hasura GraphQL service endpoint is unavailable.', missing: [] };
+      return { connected: false, status: 'BACKEND_SERVICE_ERROR', detail: errMsg || 'Nhost Hasura GraphQL service endpoint is unavailable.', missing: [] };
     }
     if (!obj.database_configured || code === 'DATABASE_NOT_CONFIGURED' || code === 'SCHEMA_INCOMPLETE' || obj.schema_ready === false || missingTables.length > 0) {
       const detail = missingTables.length > 0
         ? `Required database tables missing: ${missingTables.slice(0, 5).join(', ')}. Apply nhost/migrations/ and nhost/metadata/.`
         : (errMsg || 'Required database schema or Hasura permissions are incomplete.');
-      return { connected: false, status: 'CONFIGURATION ERROR', detail, missing: [] };
+      return { connected: false, status: 'CONFIGURATION_ERROR', detail, missing: [] };
     }
     if (res.ok && (obj.ok === true || (obj.database_reachable === true && obj.schema_ready === true))) {
-      return { connected: true, status: 'CONNECTED', detail: `Connected to live Nhost backend (${obj.provider || 'nhost-postgres'}).`, missing: [] };
+      return { connected: true, status: 'CONNECTED', detail: `Connected to live Nhost backend (${obj.provider || 'nhost-postgres'}).`, missing: [], services: obj.services || null };
     }
-    return { connected: false, status: 'CONNECTION ERROR', detail: errMsg || `Unexpected health response (HTTP ${res.status}).`, missing: [] };
+    return { connected: false, status: 'CONNECTION_ERROR', detail: errMsg || `Unexpected health response (HTTP ${res.status}).`, missing: [] };
   } catch {
-    return { connected: false, status: 'CONNECTION ERROR', detail: 'Unable to reach Nhost Functions. Check internet connection, CORS, and auto-pause wake-up.', missing: [] };
+    return { connected: false, status: 'CONNECTION_ERROR', detail: 'Unable to reach Nhost Functions. Check internet connection, CORS, and auto-pause wake-up.', missing: [] };
   }
 }
 

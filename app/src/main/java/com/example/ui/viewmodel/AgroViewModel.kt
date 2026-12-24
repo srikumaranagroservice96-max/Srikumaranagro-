@@ -218,13 +218,16 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
                 performSignOut(expiredMessage = "Your session expired. Please sign in again.")
             }
         }
+        repository.onTokensRotated = { newAccessToken, newRefreshHandle ->
+            offlineCache.updateFarmerTokens(newAccessToken, newRefreshHandle)
+        }
         restorePersistedSession()
         refreshBackendHealth()
     }
 
     private fun restorePersistedSession() {
         val restored = offlineCache.restoreSession() ?: return
-        repository.setSessionToken(restored.token)
+        repository.setSessionCredentials(restored.token, restored.refreshHandle)
         if (restored.roleApi == "farmer" && restored.farmer != null) {
             val snap = offlineCache.loadFarmerSnapshot(restored.farmer.id)
             _uiState.update {
@@ -441,7 +444,12 @@ class AgroViewModel(application: Application) : AndroidViewModel(application) {
                         return@onSuccess
                     }
                     val farmer = resp.farmer
-                    offlineCache.saveFarmerSession(resp.accessToken, farmer)
+                    offlineCache.saveFarmerSession(
+                        token = resp.accessToken,
+                        farmer = farmer,
+                        refreshHandle = resp.sessionRefreshHandle,
+                    )
+                    repository.setSessionCredentials(resp.accessToken, resp.sessionRefreshHandle)
                     _uiState.update {
                         it.copy(
                             isLoading = false,

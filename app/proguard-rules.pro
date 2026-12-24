@@ -38,3 +38,7 @@
     @com.squareup.moshi.Json <fields>;
 }
 
+# Firebase Cloud Messaging & ZXing keep rules
+-keep class com.example.push.SkasMessagingService { *; }
+-keep class com.google.zxing.** { *; }
+-dontwarn com.google.zxing.**

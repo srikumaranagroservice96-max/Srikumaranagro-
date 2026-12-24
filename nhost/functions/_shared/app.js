@@ -75,6 +75,19 @@ import {
 export function createSkasApp({ jwt, fetchImpl = globalThis.fetch, customDb = null, mountPrefixes = ['/v1/api'] } = {}) {
   const app = createApiRouter({ mountPrefixes });
 
+function resolveJwtSecret() {
+  const explicit = String(readEnv('JWT_SECRET') || '').trim();
+  if (explicit) return explicit;
+  const rawNhostJwt = String(readEnv('NHOST_JWT_SECRET') || '').trim();
+  if (!rawNhostJwt) return '';
+  try {
+    const parsed = JSON.parse(rawNhostJwt);
+    return String(parsed?.key || '').trim();
+  } catch {
+    return rawNhostJwt;
+  }
+}
+
 const nhostEndpoints = resolveNhostEndpoints({
   subdomain: readEnv('NHOST_SUBDOMAIN'),
   region: readEnv('NHOST_REGION'),
@@ -83,8 +96,7 @@ const nhostEndpoints = resolveNhostEndpoints({
   authUrl: readEnv('NHOST_AUTH_URL'),
 });
 const nhostAdminSecret = String(readEnv('NHOST_ADMIN_SECRET') || readEnv('HASURA_GRAPHQL_ADMIN_SECRET') || '').trim();
-const databaseUrl = nhostEndpoints.graphqlUrl || String(readEnv('DATABASE_URL') || '').trim();
-const jwtSecret = String(readEnv('JWT_SECRET') || '').trim();
+const jwtSecret = resolveJwtSecret();
 const databaseTimeoutMs = Math.min(Math.max(Number(readEnv('DB_TIMEOUT_MS') || 12000), 2000), 30000);
 const databaseConfigured = Boolean(customDb || (nhostEndpoints.graphqlUrl && nhostAdminSecret));
 const databaseName = String(readEnv('DATABASE_NAME') || 'nhost_postgres').trim();
@@ -92,7 +104,7 @@ const backendProjectId = nhostEndpoints.subdomain;
 const databaseApiKey = nhostAdminSecret;
 
 if (!databaseConfigured || !jwtSecret) {
-  console.warn('[SKAS] Missing required Nhost env vars: configure NHOST_SUBDOMAIN, NHOST_REGION, NHOST_ADMIN_SECRET (or HASURA_GRAPHQL_ADMIN_SECRET), and JWT_SECRET.');
+  console.warn('[SKAS] Missing Nhost runtime env vars: expected system-injected NHOST_GRAPHQL_URL (or NHOST_SUBDOMAIN + NHOST_REGION), NHOST_ADMIN_SECRET, and NHOST_JWT_SECRET (or JWT_SECRET).');
 }
 
 const backendDb = customDb || (nhostEndpoints.graphqlUrl && nhostAdminSecret
@@ -258,11 +270,12 @@ async function probeDatabaseConnection() {
       connected: false,
       status: 'unconfigured',
       provider: 'nhost-postgres',
-      error_code: 'DATABASE_NOT_CONFIGURED',
-      error: 'DATABASE_URL is not configured (must be a valid https:// backend endpoint).',
+      error_code: 'GRAPHQL_ENDPOINT_MISSING',
+      error: 'Nhost Hasura GraphQL system variables (NHOST_GRAPHQL_URL / NHOST_SUBDOMAIN + NHOST_REGION and NHOST_ADMIN_SECRET) are not available in this runtime.',
       staff_users_ready: false,
       farmers_ready: false,
       schema_ready: false,
+      missing_tables: [],
       project_id_configured: Boolean(backendProjectId),
       api_key_configured: Boolean(databaseApiKey),
       database_id: databaseName,
@@ -274,11 +287,12 @@ async function probeDatabaseConnection() {
       connected: false,
       status: 'unconfigured',
       provider: 'nhost-postgres',
-      error_code: 'DATABASE_CREDENTIALS_MISSING',
-      error: 'BACKEND_PROJECT_ID and DATABASE_API_KEY must be configured in server environment variables.',
+      error_code: 'NHOST_AUTH_FAILED',
+      error: 'NHOST_ADMIN_SECRET is missing from the Nhost Functions runtime environment.',
       staff_users_ready: false,
       farmers_ready: false,
       schema_ready: false,
+      missing_tables: [],
       project_id_configured: Boolean(backendProjectId),
       api_key_configured: Boolean(databaseApiKey),
       database_id: databaseName,
@@ -289,17 +303,23 @@ async function probeDatabaseConnection() {
   try {
     if (typeof backendDb.probeConnection === 'function') {
       const probe = await backendDb.probeConnection(['staff_users', 'farmers', 'bills', 'payments', 'account_ledger']);
-      const missing = Array.isArray(probe.missing_collections) ? probe.missing_collections : [];
+      const missing = Array.isArray(probe.missing_tables)
+        ? probe.missing_tables
+        : (Array.isArray(probe.missing_collections) ? probe.missing_collections : []);
+      const resolvedErrorCode = probe.connected
+        ? (probe.schema_ready ? null : (probe.error_code || 'SCHEMA_INCOMPLETE'))
+        : (probe.error_code || 'DATABASE_REQUEST_FAILED');
       return {
         connected: Boolean(probe.connected),
         status: probe.connected ? (probe.schema_ready ? 'connected' : 'schema_incomplete') : 'disconnected',
         provider: 'nhost-postgres',
-        error_code: probe.connected ? (probe.schema_ready ? null : 'SCHEMA_INCOMPLETE') : 'DATABASE_REQUEST_FAILED',
+        error_code: resolvedErrorCode,
         error: probe.error || null,
         staff_users_ready: probe.connected && !missing.includes('staff_users'),
         farmers_ready: probe.connected && !missing.includes('farmers'),
         schema_ready: Boolean(probe.schema_ready),
         collections_count: probe.collections_count ?? null,
+        missing_tables: missing,
         missing_collections: missing,
         project_id_configured: true,
         api_key_configured: true,
@@ -363,6 +383,7 @@ async function buildHealthPayload() {
     schema_ready: db.schema_ready,
     staff_users_ready: db.staff_users_ready,
     farmers_ready: db.farmers_ready,
+    missing_tables: Array.isArray(db.missing_tables) ? db.missing_tables : [],
     project_id_configured: db.project_id_configured,
     database_id: databaseName,
     database_error_code: db.error_code,

@@ -151,3 +151,90 @@ test('reconcileDataset verifies exact integer-paise totals and detects ledger dr
   assert.equal(bad.ledgerDriftFarmers[0].ledger_balance, '1700.50');
   assert.equal(bad.ledgerDriftFarmers[0].cached_balance, '1699.50');
 });
+
+test('createSkasApp /api/health parses JSON NHOST_JWT_SECRET and propagates missing_tables and NHOST_AUTH_FAILED', async () => {
+  const { createSkasApp } = await import('../functions/_shared/app.js');
+  const prevEnv = {
+    NHOST_JWT_SECRET: process.env.NHOST_JWT_SECRET,
+    JWT_SECRET: process.env.JWT_SECRET,
+    NHOST_SUBDOMAIN: process.env.NHOST_SUBDOMAIN,
+    NHOST_REGION: process.env.NHOST_REGION,
+    NHOST_GRAPHQL_URL: process.env.NHOST_GRAPHQL_URL,
+    NHOST_ADMIN_SECRET: process.env.NHOST_ADMIN_SECRET,
+  };
+  const restore = () => {
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  };
+  const invoke = async (appInstance, urlPath) => {
+    const response = await appInstance.handle(new Request(`https://example.nhost.run${urlPath}`, { method: 'GET' }));
+    return { status: response.status, body: await response.json() };
+  };
+
+  try {
+    delete process.env.JWT_SECRET;
+    process.env.NHOST_JWT_SECRET = JSON.stringify({ type: 'HS256', key: 'hs256-runtime-key' });
+    process.env.NHOST_SUBDOMAIN = 'skasprod';
+    process.env.NHOST_REGION = 'ap-south-1';
+    process.env.NHOST_ADMIN_SECRET = 'server-secret';
+
+    const missingTablesApp = createSkasApp({
+      jwt: { verify: () => ({}), sign: () => 'tok' },
+      customDb: {
+        probeConnection: async () => ({
+          connected: true,
+          schema_ready: false,
+          error_code: 'SCHEMA_INCOMPLETE',
+          error: 'Missing tables: bills',
+          missing_tables: ['bills'],
+          latency_ms: 12,
+        }),
+      },
+      mountPrefixes: [],
+    });
+    const r1 = await invoke(missingTablesApp, '/api/health');
+    assert.equal(r1.status, 503);
+    assert.equal(r1.body.jwt_configured, true);
+    assert.equal(r1.body.database_reachable, true);
+    assert.equal(r1.body.schema_ready, false);
+    assert.equal(r1.body.database_error_code, 'SCHEMA_INCOMPLETE');
+    assert.deepEqual(r1.body.missing_tables, ['bills']);
+
+    const authFailApp = createSkasApp({
+      jwt: { verify: () => ({}), sign: () => 'tok' },
+      customDb: {
+        probeConnection: async () => ({
+          connected: false,
+          schema_ready: false,
+          error_code: 'NHOST_AUTH_FAILED',
+          error: 'Invalid NHOST_ADMIN_SECRET',
+          missing_tables: [],
+          latency_ms: 8,
+        }),
+      },
+      mountPrefixes: [],
+    });
+    const r2 = await invoke(authFailApp, '/api/health');
+    assert.equal(r2.status, 503);
+    assert.equal(r2.body.database_error_code, 'NHOST_AUTH_FAILED');
+    assert.equal(r2.body.database_error.includes('DATABASE_URL'), false);
+
+    delete process.env.NHOST_GRAPHQL_URL;
+    delete process.env.NHOST_SUBDOMAIN;
+    delete process.env.NHOST_REGION;
+    delete process.env.NHOST_ADMIN_SECRET;
+    const unconfiguredApp = createSkasApp({
+      jwt: { verify: () => ({}), sign: () => 'tok' },
+      mountPrefixes: [],
+    });
+    const r3 = await invoke(unconfiguredApp, '/api/health');
+    assert.equal(r3.status, 503);
+    assert.equal(r3.body.database_error_code, 'GRAPHQL_ENDPOINT_MISSING');
+    assert.equal(r3.body.database_error.includes('DATABASE_URL'), false);
+  } finally {
+    restore();
+  }
+});
+

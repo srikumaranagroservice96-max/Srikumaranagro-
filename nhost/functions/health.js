@@ -8,10 +8,10 @@ import { builtinJwt, sendWebResponseToExpress } from './_shared/nhostBridge.js';
 export default async function handler(req, res) {
   try {
     const { app } = createSkasApp({ jwt: builtinJwt, mountPrefixes: [] });
-    const webReq = new Request('https://functions.nhost.run/api/health', {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-    });
+    const method = String(req.method || 'GET').toUpperCase() === 'OPTIONS' ? 'OPTIONS' : 'GET';
+    const headers = { Accept: 'application/json' };
+    if (req.headers?.origin) headers.Origin = String(req.headers.origin);
+    const webReq = new Request('https://functions.nhost.run/api/health', { method, headers });
     const webRes = await app.handle(webReq);
     await sendWebResponseToExpress(webRes, res);
   } catch (err) {

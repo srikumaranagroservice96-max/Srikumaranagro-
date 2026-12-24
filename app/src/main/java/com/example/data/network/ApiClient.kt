@@ -18,11 +18,11 @@ import java.util.concurrent.TimeUnit
 enum class BackendHealthStatus(val displayLabel: String) {
     CHECKING("CHECKING CONNECTION"),
     CONNECTED("CONNECTED"),
-    CONFIGURATION_MISSING("BACKEND NOT CONFIGURED"),
-    AUTHENTICATION_FAILED("AUTHENTICATION FAILED"),
-    DATABASE_NOT_CONFIGURED("DATABASE NOT CONFIGURED"),
-    FUNCTION_NOT_DEPLOYED("ENDPOINT NOT REACHABLE"),
-    NETWORK_ERROR("NETWORK ERROR"),
+    CONFIGURATION_MISSING("CONFIGURATION ERROR"),
+    AUTHENTICATION_FAILED("AUTHENTICATION ERROR"),
+    DATABASE_NOT_CONFIGURED("CONFIGURATION ERROR"),
+    FUNCTION_NOT_DEPLOYED("BACKEND SERVICE ERROR"),
+    NETWORK_ERROR("CONNECTION ERROR"),
 }
 
 data class BackendHealthResult(
@@ -59,8 +59,12 @@ object BackendHealthClassifier {
         httpCode: Int,
         body: String?,
         miniMothConfigured: Boolean? = null,
+        hasuraHealthy: Boolean? = null,
+        nhostSubdomain: String? = null,
+        nhostRegion: String? = null,
     ): BackendHealthResult {
         val json = parseJsonMap(body)
+        val rawBodyTrimmed = body?.trim().orEmpty()
         val errorCode = (json?.get("error_code") as? String)?.trim().orEmpty()
             .ifBlank { (json?.get("database_error_code") as? String)?.trim().orEmpty() }
         val rawError = (json?.get("error") as? String)?.trim().orEmpty()
@@ -82,12 +86,24 @@ object BackendHealthClassifier {
             .orEmpty()
         val okFlag = json?.get("ok") as? Boolean ?: false
         val miniMothFlag = (json?.get("minimoth_configured") as? Boolean) ?: miniMothConfigured
+        val isFunctionMissing = httpCode == 404 ||
+            (httpCode in 500..599 && json == null && rawBodyTrimmed.contains("item not found", ignoreCase = true))
 
-        if (httpCode == 404) {
+        if (isFunctionMissing) {
+            val targetLabel = if (!nhostSubdomain.isNullOrBlank() && !nhostRegion.isNullOrBlank()) {
+                " on project $nhostSubdomain ($nhostRegion)"
+            } else {
+                ""
+            }
+            val detail = when (hasuraHealthy) {
+                true -> "Nhost PostgreSQL/Hasura is online$targetLabel, but the Nhost Functions API (/v1/api/health) is not deployed yet (HTTP $httpCode). Deploy nhost/functions/ to connect."
+                false -> "Nhost Functions API is not deployed or unreachable$targetLabel (HTTP $httpCode), and Hasura GraphQL did not respond."
+                null -> "Nhost Functions API (/v1/api/health) was not found$targetLabel (HTTP $httpCode). Deploy nhost/functions/ to connect."
+            }
             return BackendHealthResult(
                 status = BackendHealthStatus.FUNCTION_NOT_DEPLOYED,
                 title = BackendHealthStatus.FUNCTION_NOT_DEPLOYED.displayLabel,
-                detail = "The Nhost Functions health endpoint was not found. Deploy nhost/functions/ and verify NHOST_SUBDOMAIN / NHOST_REGION / API_BASE_URL.",
+                detail = detail,
                 providerName = provider,
                 miniMothConfigured = miniMothFlag,
                 schemaReady = false,
@@ -104,7 +120,7 @@ object BackendHealthClassifier {
             return BackendHealthResult(
                 status = BackendHealthStatus.AUTHENTICATION_FAILED,
                 title = BackendHealthStatus.AUTHENTICATION_FAILED.displayLabel,
-                detail = rawError.ifBlank { "Nhost backend rejected authentication. Verify NHOST_ADMIN_SECRET and JWT_SECRET in Nhost Dashboard Secrets." },
+                detail = rawError.ifBlank { "Invalid backend credentials. Verify NHOST_ADMIN_SECRET and JWT signing configuration on Nhost." },
                 providerName = provider,
                 miniMothConfigured = miniMothFlag,
                 schemaReady = false,
@@ -112,14 +128,37 @@ object BackendHealthClassifier {
         }
 
         if (errorCode.equals("DATABASE_TIMEOUT", ignoreCase = true) ||
-            errorCode.equals("DATABASE_NETWORK_ERROR", ignoreCase = true)
+            errorCode.equals("DATABASE_NETWORK_ERROR", ignoreCase = true) ||
+            errorCode.equals("DATABASE_REQUEST_FAILED", ignoreCase = true)
         ) {
             return BackendHealthResult(
                 status = BackendHealthStatus.NETWORK_ERROR,
                 title = BackendHealthStatus.NETWORK_ERROR.displayLabel,
-                detail = rawError.ifBlank { "The Nhost Function could not reach Hasura GraphQL / PostgreSQL." },
+                detail = rawError.ifBlank { "Could not reach the Nhost PostgreSQL database through Hasura GraphQL." },
                 providerName = provider,
                 miniMothConfigured = miniMothFlag,
+            )
+        }
+
+        if (httpCode in 500..599 && json == null) {
+            return BackendHealthResult(
+                status = BackendHealthStatus.FUNCTION_NOT_DEPLOYED,
+                title = BackendHealthStatus.FUNCTION_NOT_DEPLOYED.displayLabel,
+                detail = rawBodyTrimmed.take(160).ifBlank { "Backend service returned HTTP $httpCode without a health payload." },
+                providerName = provider,
+                miniMothConfigured = miniMothFlag,
+                schemaReady = false,
+            )
+        }
+
+        if (errorCode.equals("GRAPHQL_ENDPOINT_MISSING", ignoreCase = true)) {
+            return BackendHealthResult(
+                status = BackendHealthStatus.FUNCTION_NOT_DEPLOYED,
+                title = BackendHealthStatus.FUNCTION_NOT_DEPLOYED.displayLabel,
+                detail = rawError.ifBlank { "Nhost Hasura GraphQL service endpoint is unavailable in the Functions runtime." },
+                providerName = provider,
+                miniMothConfigured = miniMothFlag,
+                schemaReady = false,
             )
         }
 
@@ -131,9 +170,9 @@ object BackendHealthClassifier {
         ) {
             val detailMsg = when {
                 missingTables.isNotEmpty() ->
-                    "Nhost PostgreSQL/Hasura schema is missing required tables: ${missingTables.take(5).joinToString(", ")}."
+                    "Required database tables or Hasura tracking are missing: ${missingTables.take(5).joinToString(", ")}. Apply nhost/migrations/ and nhost/metadata/."
                 rawError.isNotBlank() -> rawError
-                else -> "Nhost PostgreSQL database is not configured in Nhost Dashboard Secrets yet."
+                else -> "Required database schema or Hasura permissions are incomplete. Apply nhost/migrations/ and nhost/metadata/."
             }
             return BackendHealthResult(
                 status = BackendHealthStatus.DATABASE_NOT_CONFIGURED,
@@ -159,9 +198,9 @@ object BackendHealthClassifier {
 
         if (httpCode in 500..599) {
             return BackendHealthResult(
-                status = BackendHealthStatus.DATABASE_NOT_CONFIGURED,
-                title = BackendHealthStatus.DATABASE_NOT_CONFIGURED.displayLabel,
-                detail = rawError.ifBlank { "Backend health check failed (HTTP $httpCode). Verify database and server configuration." },
+                status = BackendHealthStatus.FUNCTION_NOT_DEPLOYED,
+                title = BackendHealthStatus.FUNCTION_NOT_DEPLOYED.displayLabel,
+                detail = rawError.ifBlank { "Nhost backend service error (HTTP $httpCode). Check Functions and Hasura logs." },
                 providerName = provider,
                 miniMothConfigured = miniMothFlag,
                 schemaReady = schemaReady,
@@ -354,30 +393,52 @@ class ApiClient(private val tokenProvider: () -> String?) {
         }
 
         val healthEndpoint = BackendConfig.healthUrl()
+        val sub = BackendConfig.nhostSubdomain
+        val reg = BackendConfig.nhostRegion
         return@withContext try {
             val req = Request.Builder()
                 .url(healthEndpoint)
+                .cacheControl(okhttp3.CacheControl.FORCE_NETWORK)
                 .header("Accept", "application/json")
+                .header("Cache-Control", "no-cache")
                 .get()
                 .build()
-            healthClient.newCall(req).execute().use { resp ->
-                BackendHealthClassifier.classifyHealthResponse(
-                    httpCode = resp.code,
-                    body = resp.body?.string(),
-                )
+            val (code, body) = healthClient.newCall(req).execute().use { resp ->
+                resp.code to resp.body?.string()
             }
+            val needsHasuraCheck = (code == 404 || (code in 500..599 && body?.contains("item not found", ignoreCase = true) == true)) &&
+                sub.isNotBlank() && reg.isNotBlank()
+            val hasuraHealthy = if (needsHasuraCheck) probeHasuraHealthz(sub, reg) else null
+            BackendHealthClassifier.classifyHealthResponse(
+                httpCode = code,
+                body = body,
+                hasuraHealthy = hasuraHealthy,
+                nhostSubdomain = sub,
+                nhostRegion = reg,
+            )
         } catch (_: SocketTimeoutException) {
             BackendHealthResult(
                 status = BackendHealthStatus.NETWORK_ERROR,
                 title = BackendHealthStatus.NETWORK_ERROR.displayLabel,
-                detail = "Timed out reaching the Nhost backend API. Free projects may be waking from auto-pause — retry shortly.",
+                detail = "Timed out reaching the Nhost backend API. Free projects may be waking from auto-pause — tap Retry Check.",
             )
         } catch (_: IOException) {
             BackendHealthResult(
                 status = BackendHealthStatus.NETWORK_ERROR,
                 title = BackendHealthStatus.NETWORK_ERROR.displayLabel,
-                detail = "Unable to connect to the Nhost Functions backend. Verify NHOST_SUBDOMAIN, NHOST_REGION, and deployment.",
+                detail = "Unable to connect to the Nhost Functions backend. Check internet connection and NHOST_SUBDOMAIN / NHOST_REGION.",
             )
         }
+    }
+
+    private fun probeHasuraHealthz(subdomain: String, region: String): Boolean? = try {
+        val req = Request.Builder()
+            .url("https://$subdomain.hasura.$region.nhost.run/healthz")
+            .cacheControl(okhttp3.CacheControl.FORCE_NETWORK)
+            .get()
+            .build()
+        healthClient.newCall(req).execute().use { resp -> resp.isSuccessful }
+    } catch (_: Exception) {
+        false
     }
 }

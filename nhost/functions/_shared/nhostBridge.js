@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 
 /**
  * Minimal HS256 JWT implementation using Node.js built-in crypto (zero external deps).
+ * Enforces explicit HS256 header algorithm validation to block alg-confusion attacks.
  */
 export const builtinJwt = {
   sign(payload, secret, opts = {}) {
@@ -22,13 +23,27 @@ export const builtinJwt = {
     const parts = String(token || '').split('.');
     if (parts.length !== 3) throw new Error('Invalid token format');
     const [h, p, sig] = parts;
+    let header;
+    try {
+      header = JSON.parse(Buffer.from(h, 'base64url').toString('utf8'));
+    } catch {
+      throw new Error('Invalid JWT header');
+    }
+    if (!header || header.alg !== 'HS256') {
+      throw new Error('Unsupported JWT algorithm');
+    }
     const expected = crypto.createHmac('sha256', secret).update(`${h}.${p}`).digest('base64url');
     const a = Buffer.from(sig);
     const b = Buffer.from(expected);
     if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
       throw new Error('Invalid JWT signature');
     }
-    const decoded = JSON.parse(Buffer.from(p, 'base64url').toString('utf8'));
+    let decoded;
+    try {
+      decoded = JSON.parse(Buffer.from(p, 'base64url').toString('utf8'));
+    } catch {
+      throw new Error('Invalid JWT payload');
+    }
     if (decoded.exp && decoded.exp < Math.floor(Date.now() / 1000)) {
       throw new Error('JWT expired');
     }
@@ -38,20 +53,25 @@ export const builtinJwt = {
 
 /**
  * Bridges Nhost Functions' Express-style (req, res) handler to a Web-Standard Request/Response router.
+ * Normalizes `/v1/api/...`, `/api/...`, and Express-stripped relative paths (e.g. `/health`) to `/api/...`.
  */
-export function expressReqToWebRequest(req, stripPrefixes = ['/v1/api', '/api']) {
+export function expressReqToWebRequest(req, stripPrefixes = ['/v1/api', '/api'], { defaultApiPrefix = false } = {}) {
   const proto = req.headers?.['x-forwarded-proto'] || 'https';
   const host = req.headers?.host || 'functions.nhost.run';
   const rawUrl = req.originalUrl || req.url || '/';
   const u = new URL(rawUrl, `${proto}://${host}`);
+  let matched = false;
   for (const prefix of stripPrefixes) {
     if (u.pathname === prefix || u.pathname.startsWith(`${prefix}/`)) {
-      // Preserve /api prefix when app expects /api/... routes
       if (prefix === '/v1/api') {
         u.pathname = `/api${u.pathname.slice(prefix.length)}`;
       }
+      matched = true;
       break;
     }
+  }
+  if (!matched && defaultApiPrefix && !u.pathname.startsWith('/api/')) {
+    u.pathname = u.pathname === '/' ? '/api/' : `/api${u.pathname.startsWith('/') ? '' : '/'}${u.pathname}`;
   }
   const method = String(req.method || 'GET').toUpperCase();
   const headers = new Headers();

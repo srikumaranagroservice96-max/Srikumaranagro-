@@ -117,25 +117,45 @@ export async function checkBackendHealth() {
     });
     clearTimeout(timer);
     const text = await res.text();
-    let d = {};
-    if (text) { try { d = JSON.parse(text) || {}; } catch { d = {}; } }
-    const code = String(d.database_error_code || d.error_code || '');
-    const errMsg = String(d.database_error || d.error || d.message || '');
-    if (res.status === 404) {
-      return { connected: false, status: 'ENDPOINT NOT REACHABLE', detail: 'Nhost Functions health endpoint was not found. Deploy nhost/functions/.', missing: [] };
+    let d = null;
+    if (text) { try { d = JSON.parse(text); } catch { d = null; } }
+    const obj = d && typeof d === 'object' ? d : {};
+    const code = String(obj.database_error_code || obj.error_code || '');
+    const errMsg = String(obj.database_error || obj.error || obj.message || '');
+    const missingTables = Array.isArray(obj.missing_tables) ? obj.missing_tables : [];
+    const fnMissing = res.status === 404 || (res.status >= 500 && !d && /item not found/i.test(text));
+    if (fnMissing) {
+      return {
+        connected: false,
+        status: 'BACKEND SERVICE ERROR',
+        detail: `Nhost Functions API (/v1/api/health) is not deployed yet (HTTP ${res.status}). Deploy nhost/functions/ to connect.`,
+        missing: [],
+      };
     }
     if (res.status === 401 || res.status === 403 || code === 'DATABASE_CREDENTIALS_MISSING' || code === 'NHOST_AUTH_FAILED') {
-      return { connected: false, status: 'AUTHENTICATION FAILED', detail: errMsg || 'Verify NHOST_ADMIN_SECRET and JWT_SECRET in Nhost Dashboard Secrets.', missing: [] };
+      return { connected: false, status: 'AUTHENTICATION ERROR', detail: errMsg || 'Verify NHOST_ADMIN_SECRET and JWT configuration on Nhost.', missing: [] };
     }
-    if (!d.database_configured || code === 'DATABASE_NOT_CONFIGURED' || code === 'SCHEMA_INCOMPLETE' || d.schema_ready === false) {
-      return { connected: false, status: 'DATABASE NOT CONFIGURED', detail: errMsg || 'Nhost PostgreSQL/Hasura schema is not configured yet.', missing: [] };
+    if (code === 'DATABASE_TIMEOUT' || code === 'DATABASE_NETWORK_ERROR' || code === 'DATABASE_REQUEST_FAILED') {
+      return { connected: false, status: 'CONNECTION ERROR', detail: errMsg || 'Could not reach Nhost PostgreSQL via Hasura GraphQL.', missing: [] };
     }
-    if (res.ok && (d.ok === true || (d.database_reachable === true && d.schema_ready === true))) {
-      return { connected: true, status: 'CONNECTED', detail: `Connected to live Nhost backend (${d.provider || 'nhost-postgres'}).`, missing: [] };
+    if (res.status >= 500 && !d) {
+      return { connected: false, status: 'BACKEND SERVICE ERROR', detail: text.trim().slice(0, 160) || `Backend service error (HTTP ${res.status}).`, missing: [] };
     }
-    return { connected: false, status: 'NETWORK ERROR', detail: errMsg || `Unexpected health response (HTTP ${res.status}).`, missing: [] };
+    if (code === 'GRAPHQL_ENDPOINT_MISSING') {
+      return { connected: false, status: 'BACKEND SERVICE ERROR', detail: errMsg || 'Nhost Hasura GraphQL service endpoint is unavailable.', missing: [] };
+    }
+    if (!obj.database_configured || code === 'DATABASE_NOT_CONFIGURED' || code === 'SCHEMA_INCOMPLETE' || obj.schema_ready === false || missingTables.length > 0) {
+      const detail = missingTables.length > 0
+        ? `Required database tables missing: ${missingTables.slice(0, 5).join(', ')}. Apply nhost/migrations/ and nhost/metadata/.`
+        : (errMsg || 'Required database schema or Hasura permissions are incomplete.');
+      return { connected: false, status: 'CONFIGURATION ERROR', detail, missing: [] };
+    }
+    if (res.ok && (obj.ok === true || (obj.database_reachable === true && obj.schema_ready === true))) {
+      return { connected: true, status: 'CONNECTED', detail: `Connected to live Nhost backend (${obj.provider || 'nhost-postgres'}).`, missing: [] };
+    }
+    return { connected: false, status: 'CONNECTION ERROR', detail: errMsg || `Unexpected health response (HTTP ${res.status}).`, missing: [] };
   } catch {
-    return { connected: false, status: 'NETWORK ERROR', detail: 'Unable to reach Nhost Functions. Check deployment, CORS, and auto-pause wake-up.', missing: [] };
+    return { connected: false, status: 'CONNECTION ERROR', detail: 'Unable to reach Nhost Functions. Check internet connection, CORS, and auto-pause wake-up.', missing: [] };
   }
 }
 

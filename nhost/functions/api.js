@@ -15,7 +15,7 @@ function getApp() {
  */
 export default async function handler(req, res) {
   try {
-    const webReq = expressReqToWebRequest(req, ['/v1/api', '/api']);
+    const webReq = expressReqToWebRequest(req, ['/v1/api', '/api'], { defaultApiPrefix: true });
     const { app } = getApp();
     const webRes = await app.handle(webReq);
     await sendWebResponseToExpress(webRes, res);
